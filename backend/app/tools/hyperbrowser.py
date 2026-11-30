@@ -1,0 +1,311 @@
+"""Hyperbrowser tools: drive a real cloud browser (PRD §7).
+
+Fine-grained actions (open / click / type / screenshot) run over Playwright CDP on a Hyperbrowser
+session that stays open per conversation (closed after 5 idle minutes). `browser_task` hands a whole
+multi-step job to Hyperbrowser's browser-use agent.
+
+Safety: purchases, bookings, payments, sign-ups, deletions and credential/payment fields need explicit
+approval. Both the label the model passes and the real element text are checked.
+"""
+
+import asyncio
+import re
+import time
+from dataclasses import dataclass
+from pathlib import Path
+
+from hyperbrowser import AsyncHyperbrowser
+from hyperbrowser.models import CreateSessionParams, StartBrowserUseTaskParams
+from playwright.async_api import Browser, Page, async_playwright
+from pydantic import BaseModel, Field, HttpUrl
+
+from ..text import new_id, truncate
+from .registry import AgentTool, ApprovalRequiredError, ToolContext, ToolError, ToolResult
+
+SENSITIVE_ACTION = re.compile(
+    r"\b(?:buy|purchase|pay(?:ment)?|checkout|check out|place (?:the |my )?order|order now|book now|reserve now|"
+    r"confirm (?:booking|order|payment|purchase|reservation)|complete (?:booking|purchase|order)|subscribe|delete|remove|erase|"
+    r"cancel (?:account|subscription|order|booking)|transfer|send money|add (?:a )?card|sign ?up|register|unsubscribe|deactivate|close account)\b",
+    re.IGNORECASE,
+)
+SENSITIVE_FIELD = re.compile(
+    r"\b(?:password|passcode|otp|cvv|cvc|card ?number|credit ?card|debit ?card|iban|account number|ssn|aadhaar|pan number|upi pin)\b",
+    re.IGNORECASE,
+)
+
+# Runs in the page: tags visible interactive elements with data-agent-ref so actions can target them by number.
+SNAPSHOT_JS = """() => {
+  document.querySelectorAll('[data-agent-ref]').forEach((e) => e.removeAttribute('data-agent-ref'));
+  const nodes = Array.from(document.querySelectorAll('a[href],button,input:not([type=hidden]),select,textarea,[role=button],[role=link],[role=tab],[role=option],[contenteditable=true]'));
+  const elements = [];
+  for (const el of nodes) {
+    const r = el.getBoundingClientRect(); const st = getComputedStyle(el);
+    if (r.width === 0 || r.height === 0 || st.visibility === 'hidden' || st.display === 'none') continue;
+    const ref = elements.length + 1;
+    el.setAttribute('data-agent-ref', String(ref));
+    const label = (el.innerText || el.getAttribute('aria-label') || el.getAttribute('placeholder') || el.value || el.getAttribute('title') || el.getAttribute('name') || '').replace(/\\s+/g, ' ').trim().slice(0, 80);
+    elements.push({ ref, tag: el.tagName.toLowerCase(), type: el.getAttribute('type') || undefined, label, href: (el.getAttribute('href') || '').slice(0, 120) || undefined });
+    if (elements.length >= 80) break;
+  }
+  return { title: document.title, url: location.href, text: (document.body && document.body.innerText || '').slice(0, 8000), elements };
+}"""
+
+
+def _describe(snap: dict) -> str:
+    els = "\n".join(
+        f"[{e['ref']}] {e['tag']}{'(' + e['type'] + ')' if e.get('type') else ''} {e['label'] or '(no label)'}{' → ' + e['href'] if e.get('href') else ''}"
+        for e in snap["elements"]
+    )
+    return f"Page: {snap['title']}\nURL: {snap['url']}\n\nVisible text:\n{truncate(snap['text'], 5000)}\n\nInteractive elements (use the [ref] number):\n{els}"
+
+
+@dataclass
+class BrowserSession:
+    id: str
+    browser: Browser
+    page: Page
+    live_url: str | None
+    last_used: float
+
+
+class HyperbrowserSessions:
+    def __init__(self, client: AsyncHyperbrowser, idle_s: float = 300):
+        self.client, self.idle_s = client, idle_s
+        self.sessions: dict[str, BrowserSession] = {}
+        self._playwright = None
+        self._sweeper: asyncio.Task | None = None
+
+    def get(self, conversation_id: str) -> BrowserSession | None:
+        return self.sessions.get(conversation_id)
+
+    async def ensure(self, conversation_id: str, ctx: ToolContext) -> BrowserSession:
+        s = self.sessions.get(conversation_id)
+        if s and s.browser.is_connected():
+            s.last_used = time.monotonic()
+            return s
+        ctx.progress("Starting Hyperbrowser session")
+        detail = await self.client.sessions.create(CreateSessionParams(timeout_minutes=15, adblock=True, solve_captchas=True))
+        try:
+            if self._playwright is None:
+                self._playwright = await async_playwright().start()
+            browser = await self._playwright.chromium.connect_over_cdp(detail.ws_endpoint, timeout=30_000)
+            context = browser.contexts[0] if browser.contexts else await browser.new_context()
+            page = context.pages[0] if context.pages else await context.new_page()
+        except Exception:
+            await self.client.sessions.stop(detail.id)
+            raise
+        s = BrowserSession(detail.id, browser, page, detail.live_url, time.monotonic())
+        self.sessions[conversation_id] = s
+        ctx.progress(f"Browser session {detail.id} ready")
+        if self._sweeper is None:
+            self._sweeper = asyncio.create_task(self._sweep())
+        return s
+
+    async def close(self, conversation_id: str) -> bool:
+        s = self.sessions.pop(conversation_id, None)
+        if not s:
+            return False
+        for step in (s.browser.close(), self.client.sessions.stop(s.id)):
+            try:
+                await step
+            except Exception:
+                pass
+        return True
+
+    async def close_all(self) -> None:
+        for key in list(self.sessions):
+            await self.close(key)
+        if self._sweeper:
+            self._sweeper.cancel()
+        if self._playwright:
+            await self._playwright.stop()
+
+    async def _sweep(self) -> None:
+        while True:
+            await asyncio.sleep(30)
+            now = time.monotonic()
+            for key, s in list(self.sessions.items()):
+                if now - s.last_used > self.idle_s:
+                    await self.close(key)
+
+
+class OpenParams(BaseModel):
+    url: HttpUrl
+
+
+class EmptyParams(BaseModel):
+    pass
+
+
+class ClickParams(BaseModel):
+    ref: int = Field(gt=0)
+    label: str = Field(description="Visible label of the element, as shown in the snapshot")
+
+
+class TypeParams(BaseModel):
+    ref: int = Field(gt=0)
+    text: str = Field(max_length=500)
+    field_label: str = Field(description="Label/placeholder of the field as shown in the snapshot")
+    submit: bool = False
+
+
+class ScreenshotParams(BaseModel):
+    full_page: bool = False
+
+
+class TaskParams(BaseModel):
+    task: str = Field(min_length=10, description="Complete instructions including what to return")
+    start_url: HttpUrl | None = None
+    max_steps: int = Field(20, ge=3, le=40)
+
+
+def _wrap(err: Exception) -> Exception:
+    if isinstance(err, (ToolError, ApprovalRequiredError)):
+        return err
+    status = getattr(err, "status_code", None)
+    transient = bool(getattr(err, "retryable", False)) or (isinstance(status, int) and (status == 429 or status >= 500))
+    return ToolError(f"Hyperbrowser: {err}", transient=transient)
+
+
+def create_hyperbrowser_tools(api_key: str, screenshot_dir: Path, screenshot_url_prefix: str, task_timeout_s: float = 180):
+    client = AsyncHyperbrowser(api_key=api_key)
+    sessions = HyperbrowserSessions(client)
+    screenshot_dir.mkdir(parents=True, exist_ok=True)
+
+    def session_data(s: BrowserSession) -> dict:
+        return {"session_id": s.id, "live_url": s.live_url}
+
+    def require(ctx: ToolContext) -> BrowserSession:
+        s = sessions.get(ctx.conversation_id)
+        if not s:
+            raise ToolError("No browser session is open. Use browser_open first.")
+        s.last_used = time.monotonic()
+        return s
+
+    async def locate(page: Page, ref: int):
+        el = page.locator(f'[data-agent-ref="{ref}"]').first
+        if await el.count() == 0:
+            raise ToolError(f"Element [{ref}] is not on the current page. Call browser_snapshot to refresh element refs.")
+        return el
+
+    async def browser_open(p: OpenParams, ctx: ToolContext) -> ToolResult:
+        try:
+            s = await sessions.ensure(ctx.conversation_id, ctx)
+            ctx.progress(f"Navigating to {p.url}")
+            await s.page.goto(str(p.url), wait_until="domcontentloaded", timeout=60_000)
+        except Exception as err:
+            raise _wrap(err) from err
+        try:
+            await s.page.wait_for_load_state("networkidle", timeout=8_000)
+        except Exception:
+            pass
+        snap = await s.page.evaluate(SNAPSHOT_JS)
+        return ToolResult(_describe(snap), {**session_data(s), "url": snap["url"], "title": snap["title"], "elements": len(snap["elements"])}, [snap["url"]])
+
+    async def browser_snapshot(_p: EmptyParams, ctx: ToolContext) -> ToolResult:
+        s = require(ctx)
+        snap = await s.page.evaluate(SNAPSHOT_JS)
+        return ToolResult(_describe(snap), {**session_data(s), "url": snap["url"], "title": snap["title"]}, [snap["url"]])
+
+    async def browser_click(p: ClickParams, ctx: ToolContext) -> ToolResult:
+        s = require(ctx)
+        el = await locate(s.page, p.ref)
+        actual = ((await el.inner_text()) or (await el.get_attribute("aria-label")) or "").strip()
+        if not ctx.approved and SENSITIVE_ACTION.search(actual):  # the model's label is only a hint
+            raise ApprovalRequiredError(f"Clicking “{actual[:60]}” may purchase, submit or delete something.")
+        ctx.progress(f"Clicking [{p.ref}] {actual[:60]}")
+        try:
+            await el.click(timeout=15_000)
+        except Exception as err:
+            raise _wrap(err) from err
+        try:
+            await s.page.wait_for_load_state("domcontentloaded", timeout=15_000)
+        except Exception:
+            pass
+        await s.page.wait_for_timeout(800)
+        snap = await s.page.evaluate(SNAPSHOT_JS)
+        return ToolResult(f"Clicked [{p.ref}] {actual}.\n\n{_describe(snap)}", {**session_data(s), "clicked": actual, "url": snap["url"]}, [snap["url"]])
+
+    async def browser_type(p: TypeParams, ctx: ToolContext) -> ToolResult:
+        s = require(ctx)
+        el = await locate(s.page, p.ref)
+        attrs = " ".join(filter(None, [await el.get_attribute(a) for a in ("type", "name", "autocomplete", "placeholder")]))
+        if not ctx.approved and (re.search(r"password|cc-", attrs) or SENSITIVE_FIELD.search(attrs)):
+            raise ApprovalRequiredError(f"This field ({attrs}) looks like a credential or payment field.")
+        ctx.progress(f"Typing into [{p.ref}]")
+        try:
+            await el.fill(p.text, timeout=15_000)
+            if p.submit:
+                await el.press("Enter")
+        except Exception as err:
+            raise _wrap(err) from err
+        if p.submit:
+            try:
+                await s.page.wait_for_load_state("domcontentloaded", timeout=20_000)
+            except Exception:
+                pass
+            await s.page.wait_for_timeout(1_200)
+        snap = await s.page.evaluate(SNAPSHOT_JS)
+        return ToolResult(f"Typed into [{p.ref}]{' and submitted' if p.submit else ''}.\n\n{_describe(snap)}", {**session_data(s), "url": snap["url"]}, [snap["url"]])
+
+    async def browser_screenshot(p: ScreenshotParams, ctx: ToolContext) -> ToolResult:
+        s = require(ctx)
+        name = f"{new_id()}.jpg"
+        await s.page.screenshot(path=str(screenshot_dir / name), type="jpeg", quality=60, full_page=p.full_page)
+        url = f"{screenshot_url_prefix}/{name}"
+        return ToolResult(f"Screenshot saved. Show it to the user with markdown: ![screenshot]({url})",
+                          {**session_data(s), "screenshot_url": url, "page_url": s.page.url})
+
+    async def browser_close(_p: EmptyParams, ctx: ToolContext) -> ToolResult:
+        return ToolResult("Browser session closed." if await sessions.close(ctx.conversation_id) else "No browser session was open.")
+
+    async def browser_task(p: TaskParams, ctx: ToolContext) -> ToolResult:
+        ctx.progress("Browser agent started")
+        guard = "" if ctx.approved else (
+            "\nSafety: Do NOT complete any purchase, booking, payment, sign-up, or deletion, and do not enter credentials. "
+            "Stop before such steps and report what you found."
+        )
+        task = (f"Start at {p.start_url}.\n" if p.start_url else "") + p.task + guard
+        try:
+            res = await client.agents.browser_use.start_and_wait(StartBrowserUseTaskParams(
+                task=task, max_steps=p.max_steps,
+                session_options=CreateSessionParams(adblock=True, solve_captchas=True, timeout_minutes=10),
+            ))
+        except Exception as err:
+            raise _wrap(err) from err
+        if res.status != "completed":
+            raise ToolError(f"Browser agent {res.status}: {res.error or 'no result'}")
+        steps = len(res.data.steps) if res.data and res.data.steps else 0
+        final = (res.data and res.data.final_result) or "The browser agent finished without a final result."
+        return ToolResult(final, {"job_id": res.job_id, "status": res.status, "steps": steps, "live_url": res.live_url})
+
+    def click_reason(p: ClickParams) -> str | None:
+        return f"Clicking “{p.label}” may purchase, submit or delete something." if SENSITIVE_ACTION.search(p.label) else None
+
+    def type_reason(p: TypeParams) -> str | None:
+        return f"Entering data into “{p.field_label}” (credentials or payment details)." if SENSITIVE_FIELD.search(p.field_label) else None
+
+    def task_reason(p: TaskParams) -> str | None:
+        return "This browser task may buy, book, submit or delete something." if SENSITIVE_ACTION.search(p.task) or SENSITIVE_FIELD.search(p.task) else None
+
+    tools = [
+        AgentTool("browser_open", "Open a URL in a real cloud browser (Hyperbrowser) and return the visible text plus numbered interactive "
+                  "elements. Use for sites that need interaction (search forms, filters, multi-page flows) rather than just reading.",
+                  "hyperbrowser", OpenParams, browser_open, timeout_s=90, retries=1),
+        AgentTool("browser_snapshot", "Re-read the current browser page: visible text and refreshed element refs.",
+                  "hyperbrowser", EmptyParams, browser_snapshot, timeout_s=30),
+        AgentTool("browser_click", "Click an element on the current page by its [ref] number. Pass the element label you are clicking. "
+                  "Purchases, bookings, payments, sign-ups and deletions require the user to approve first.",
+                  "hyperbrowser", ClickParams, browser_click, timeout_s=45, approval_reason=click_reason),
+        AgentTool("browser_type", "Type text into an input on the current page by [ref] number, optionally pressing Enter to submit. "
+                  "Never enter passwords or payment details without explicit approval.",
+                  "hyperbrowser", TypeParams, browser_type, timeout_s=45, approval_reason=type_reason),
+        AgentTool("browser_screenshot", "Capture a screenshot of the current browser page so the user can see it. Returns an image URL to include in your reply.",
+                  "hyperbrowser", ScreenshotParams, browser_screenshot, timeout_s=30),
+        AgentTool("browser_close", "Close the browser session when browsing is finished.", "hyperbrowser", EmptyParams, browser_close, timeout_s=20),
+        AgentTool("browser_task", "Delegate a self-contained multi-step browsing job to an autonomous browser agent (e.g. \"on booking.com find "
+                  "3 hotels in Ubud under ₹5000/night for 12-14 Jan and report name, price, rating, link\"). Slower (1-3 min) but handles "
+                  "complex sites. Must not purchase, book, pay or submit personal data unless the user approved.",
+                  "hyperbrowser", TaskParams, browser_task, timeout_s=task_timeout_s, approval_reason=task_reason),
+    ]
+    return tools, sessions

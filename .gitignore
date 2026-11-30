@@ -1,0 +1,16 @@
+node_modules/
+.next/
+.env
+.env.local
+models/sentiment/*
+!models/sentiment/.gitkeep
+data/
+*.tsbuildinfo
+next-env.d.ts
+.DS_Store
+backend/.venv/
+__pycache__/
+.pytest_cache/
+# Trained emotion model weights (rebuild with `npm run emotion:train`); config.json with thresholds/metrics is kept.
+models/emotion/*/model_int8.onnx
+models/emotion/*/tokenizer.json
