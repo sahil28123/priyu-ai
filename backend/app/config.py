@@ -40,6 +40,8 @@ class Config:
     sentiment_model: str = os.getenv("SENTIMENT_MODEL", DEFAULT_SENTIMENT_MODEL)
     sentiment_model_dir: Path = ROOT / os.getenv("SENTIMENT_MODEL_DIR", "models/sentiment")
     emotion_model_dir: Path = ROOT / os.getenv("EMOTION_MODEL_DIR", "models/emotion/e5-small-emotion")
+    # Public Hugging Face repo the emotion model is downloaded from (npm run model:download).
+    emotion_model_repo: str = os.getenv("EMOTION_MODEL_REPO", "sahil281203/priyu-emotion-e5-small")
     screenshot_dir: Path = ROOT / os.getenv("SCREENSHOT_DIR", "data/screenshots")
     log_level: str = os.getenv("LOG_LEVEL", "info")
 

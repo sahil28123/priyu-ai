@@ -15,7 +15,7 @@ Read this file first. When you build or change something significant, add a line
 ## Run & test
 
 ```bash
-npm run setup               # once: npm install + Python venv (backend/.venv) + sentiment model download
+npm run setup               # once: npm install + Python venv (backend/.venv) + both model downloads
 npm run dev                 # backend :4000 (auto-reload) + frontend :3000
 npm test                    # pytest: backend/tests
 npm run typecheck           # frontend TypeScript
@@ -27,7 +27,10 @@ Retraining the emotion model needs extra packages once:
 - `npm run setup:train` installs PyTorch and friends.
 - `npm run emotion:train` retrains: about 3 min on Apple silicon, needing about 2 GB of free RAM.
 
-The trained emotion model (`models/emotion/*/model_int8.onnx`, `tokenizer.json`, ~135 MB) is stored with **Git LFS**, so `git clone` downloads it. Install Git LFS first (`brew install git-lfs && git lfs install`). Without it you get tiny pointer files and emotion signals are unavailable; run `git lfs pull` to fix. GitHub's free LFS tier is 1 GB of storage and 1 GB of downloads a month, and each committed retrain adds ~135 MB.
+Models are never committed: `npm run model:download` fetches them, and it's part of `npm run setup`.
+- **Sentiment model:** comes from Horizon-Labs on Hugging Face.
+- **Emotion model:** comes from **huggingface.co/sahil281203/priyu-emotion-e5-small** (`EMOTION_MODEL_REPO`).
+- **After retraining:** to ship a new emotion model, run `backend/.venv/bin/hf auth login` once, then `npm run emotion:publish`. That uploads the model plus `backend/training/MODEL_CARD.md`; update the card's numbers first.
 
 Run only the backend with `cd backend && .venv/bin/python -m app --reload`. Python dependencies are in `backend/requirements.txt`; dev/test extras are in `backend/requirements-dev.txt`.
 
@@ -58,7 +61,7 @@ backend/tests/          one test file per module + test_runtime.py (scripted fak
 backend/training/       emotion model: data/train.json, data/test_set.py (held-out, never trained on),
                         generate_data.py (Gemini, offline), train_emotion.py, evaluate.py
 backend/scripts/        download_model.py, sentiment_bench.py
-models/                 sentiment/ (downloaded) and emotion/e5-small-emotion/ (trained; config.json = labels, thresholds, metrics)
+models/                 downloaded, git-ignored: sentiment/ and emotion/e5-small-emotion/ (config.json = labels, thresholds, metrics)
 frontend/
   lib/types.ts          API types: must match what the backend sends
   lib/useAgent.ts       all UI state: bootstrap snapshot + live SSE events
@@ -144,4 +147,5 @@ Newest last. One line per decision: **what**, and **why**.
   Trained on about 3,500 Gemini-generated examples, generated once and offline. e5-base was about 3× bigger and didn't fit in 8 GB RAM for training, so it was dropped. 95%+ exact match across 8 overlapping emotions isn't realistic from synthetic data: validation reached 0.83 against 0.79 on the held-out set, because the model learns Gemini's writing style. The next gain should come from real, corrected user messages.
 - 2026-12-01: **Model-detected human requests never lock the chat.** Even at 0.95 confidence, some ordinary messages scored as human requests ("I'm human too, you know"). So the model only adds policy guidance, and Gemini hands over via the `handover_to_human` tool: immediately if the request is clear, after one question if not. The takeover itself stays deterministic code.
 - 2026-12-01: **Emotion model stored in the repo with Git LFS** (118 MB ONNX + 17 MB tokenizer; GitHub rejects files over 100 MB). This means clones get the exact tested model without PyTorch or retraining. If collaborators, CI or frequent retrains outgrow the free LFS quota (1 GB storage and 1 GB downloads a month), move it to a private Hugging Face model repo.
+- 2026-12-01: **Emotion model hosted on Hugging Face, not in git** (replaces the Git LFS approach the same day). The project is going open source, and GitHub's free LFS tier (1 GB downloads a month for the whole repo) would break downloads for everyone after about 7 clones. Hugging Face is the standard host: free, no download limits, versioned, with a model card. Setup is now `clone → npm run setup → add GEMINI_API_KEY → npm run dev`, with in-memory storage by default so no database is needed to try it. Older commits still contain the LFS pointers; harmless.
 

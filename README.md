@@ -13,25 +13,34 @@ A locally running, single-conversation AI agent:
 
 ## Quick start
 
-Requirements: Python 3.11+, Node 20+, **Git LFS** (the trained emotion model is stored with it: `brew install git-lfs && git lfs install` before cloning), and a Supabase project (hosted, or local via the Supabase CLI with Docker).
+Requirements: **Python 3.11+**, **Node 20+**, and a free **[Gemini API key](https://aistudio.google.com/apikey)**.
 
 ```bash
-npm run setup                   # npm install + backend/.venv + ~270 MB sentiment model
-cp .env.example .env            # add GEMINI_API_KEY, FIRECRAWL_API_KEY, HYPERBROWSER_API_KEY,
-                                # SUPABASE_URL, SUPABASE_SERVICE_ROLE_KEY
+git clone https://github.com/sahil28123/priyu-ai && cd priyu-ai
+npm run setup          # installs everything and downloads both local models (~400 MB)
+cp .env.example .env   # then paste your GEMINI_API_KEY into .env
+npm run dev            # backend on :4000, frontend on :3000
 ```
 
-Apply the schema in `supabase/migrations/` using either option:
-- paste it into the Supabase SQL Editor and run it, or
-- run `supabase link --project-ref <ref>`, then `supabase db push`.
+Open http://localhost:3000 and start chatting. By default it runs **without a database** (`STORAGE=memory`), so nothing persists across restarts.
 
-Then start everything:
+### Optional extras
 
-```bash
-npm run dev                     # backend on :4000, frontend on :3000
-```
+| Want | Do |
+|---|---|
+| Web research | add `FIRECRAWL_API_KEY` ([firecrawl.dev](https://www.firecrawl.dev)) |
+| Real browser automation | add `HYPERBROWSER_API_KEY` ([hyperbrowser.ai](https://hyperbrowser.ai)) |
+| Persistent history | create a [Supabase](https://supabase.com) project → run `supabase/migrations/*.sql` in its SQL Editor → set `STORAGE=supabase`, `SUPABASE_URL`, `SUPABASE_SERVICE_ROLE_KEY` |
 
-Open http://localhost:3000. To try it without a database, set `STORAGE=memory` in `.env`; nothing persists across restarts.
+Restart `npm run dev` after editing `.env`.
+
+### Models
+
+`npm run setup` downloads two small local models; no GPU is needed:
+- **Sentiment:** [Horizon-Labs/multilingual-sentiment-small](https://huggingface.co/Horizon-Labs/multilingual-sentiment-small).
+- **Emotion:** [sahil281203/priyu-emotion-e5-small](https://huggingface.co/sahil281203/priyu-emotion-e5-small), fine-tuned for this project. It detects frustration, anger, urgency, sarcasm, human requests and more, in English, Hindi and Hinglish.
+
+If a download fails, the app still runs and shows that model as unavailable. Re-run `npm run model:download` to retry.
 
 ## Layout
 
@@ -53,9 +62,10 @@ supabase/           migrations
 | `npm test` | backend tests (pytest) |
 | `npm run typecheck` | frontend TypeScript |
 | `npm run sentiment:bench` | multilingual samples through the real model, with latency |
-| `npm run model:download` | fetch the sentiment ONNX model |
+| `npm run model:download` | download both local models (sentiment + emotion) |
 | `npm run emotion:eval` | emotion model accuracy on the held-out test set |
 | `npm run setup:train` then `npm run emotion:train` | retrain the emotion model (~3 min; only when improving it) |
+| `npm run emotion:publish` | maintainers: upload the emotion model to Hugging Face |
 
 ## Configuration
 
