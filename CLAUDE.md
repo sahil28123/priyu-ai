@@ -27,7 +27,7 @@ Retraining the emotion model needs extra packages once:
 - `npm run setup:train` installs PyTorch and friends.
 - `npm run emotion:train` retrains: about 3 min on Apple silicon, needing about 2 GB of free RAM.
 
-The trained weights (`models/emotion/*/model_int8.onnx`, `tokenizer.json`) are git-ignored, so a fresh clone must run `emotion:train` once. The app still works without them; emotion signals are just unavailable.
+The trained emotion model (`models/emotion/*/model_int8.onnx`, `tokenizer.json`, ~135 MB) is stored with **Git LFS**, so `git clone` downloads it. Install Git LFS first (`brew install git-lfs && git lfs install`). Without it you get tiny pointer files and emotion signals are unavailable; run `git lfs pull` to fix. GitHub's free LFS tier is 1 GB of storage and 1 GB of downloads a month, and each committed retrain adds ~135 MB.
 
 Run only the backend with `cd backend && .venv/bin/python -m app --reload`. Python dependencies are in `backend/requirements.txt`; dev/test extras are in `backend/requirements-dev.txt`.
 
@@ -143,4 +143,5 @@ Newest last. One line per decision: **what**, and **why**.
 
   Trained on about 3,500 Gemini-generated examples, generated once and offline. e5-base was about 3× bigger and didn't fit in 8 GB RAM for training, so it was dropped. 95%+ exact match across 8 overlapping emotions isn't realistic from synthetic data: validation reached 0.83 against 0.79 on the held-out set, because the model learns Gemini's writing style. The next gain should come from real, corrected user messages.
 - 2026-12-01: **Model-detected human requests never lock the chat.** Even at 0.95 confidence, some ordinary messages scored as human requests ("I'm human too, you know"). So the model only adds policy guidance, and Gemini hands over via the `handover_to_human` tool: immediately if the request is clear, after one question if not. The takeover itself stays deterministic code.
+- 2026-12-01: **Emotion model stored in the repo with Git LFS** (118 MB ONNX + 17 MB tokenizer; GitHub rejects files over 100 MB). This means clones get the exact tested model without PyTorch or retraining. If collaborators, CI or frequent retrains outgrow the free LFS quota (1 GB storage and 1 GB downloads a month), move it to a private Hugging Face model repo.
 

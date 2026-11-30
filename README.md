@@ -13,7 +13,7 @@ A locally running, single-conversation AI agent:
 
 ## Quick start
 
-Requirements: Python 3.11+, Node 20+, and a Supabase project (hosted, or local via the Supabase CLI with Docker).
+Requirements: Python 3.11+, Node 20+, **Git LFS** (the trained emotion model is stored with it: `brew install git-lfs && git lfs install` before cloning), and a Supabase project (hosted, or local via the Supabase CLI with Docker).
 
 ```bash
 npm run setup                   # npm install + backend/.venv + ~270 MB sentiment model
@@ -55,7 +55,7 @@ supabase/           migrations
 | `npm run sentiment:bench` | multilingual samples through the real model, with latency |
 | `npm run model:download` | fetch the sentiment ONNX model |
 | `npm run emotion:eval` | emotion model accuracy on the held-out test set |
-| `npm run setup:train` then `npm run emotion:train` | retrain the emotion model (~3 min; needed once on a fresh clone, since its weights aren't in git) |
+| `npm run setup:train` then `npm run emotion:train` | retrain the emotion model (~3 min; only when improving it) |
 
 ## Configuration
 
