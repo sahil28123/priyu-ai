@@ -157,7 +157,7 @@ def main() -> None:
         q = MatMulNBitsQuantizer(onnx.load(staging / "model_fp32.onnx"), bits=8, block_size=32, is_symmetric=True,
                                  op_types_to_quantize=("MatMul", "Gather"), quant_axes=(("MatMul", 0), ("Gather", 1)))
         q.process()
-        q.model.save_model_to_file(str(staging / "weight_only.onnx"), True)
+        q.model.save_model_to_file(str(staging / "weight_only.onnx"), False)  # weights inside the file, not a side file
         candidates["weight-only int8"] = staging / "weight_only.onnx"
     except Exception as err:
         print(f"weight-only quantization unavailable: {err}")
@@ -168,10 +168,19 @@ def main() -> None:
         scored[name] = asyncio.run(evaluate(staging))
         print(f"  {name}: {path.stat().st_size / 1e6:.0f} MB, macro-F1 {scored[name]['macro_f1']:.3f}, "
               f"human R {scored[name]['human_recall']:.0%}, {scored[name]['latency_ms_p50']:.1f} ms", flush=True)
-    chosen = max(scored, key=lambda n: (scored[n]["macro_f1"], scored[n]["human_recall"]))
+    # Speed and precision matter as much as F1: drop anything slower than 10 ms/message, prefer the fast
+    # dynamic model unless weight-only is clearly better (+0.02 macro-F1) without losing human-request precision.
+    fast = {n: m for n, m in scored.items() if m["latency_ms_p50"] <= 10} or scored
+    chosen = "dynamic int8" if "dynamic int8" in fast else next(iter(fast))
+    alt = fast.get("weight-only int8")
+    if alt and chosen == "dynamic int8" and alt["macro_f1"] >= fast[chosen]["macro_f1"] + 0.02 and alt["human_precision"] >= fast[chosen]["human_precision"]:
+        chosen = "weight-only int8"
+    print(f"  chosen: {chosen}", flush=True)
     shutil.copy2(candidates[chosen], staging / "model_int8.onnx")
     for path in candidates.values():
         path.unlink()
+    for extra in staging.glob("*.onnx.data"):
+        extra.unlink()
     cfg["quantization"] = chosen
     (staging / "config.json").write_text(json.dumps(cfg, indent=2))
 

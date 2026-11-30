@@ -6,7 +6,7 @@ A single-conversation AI agent (WhatsApp-style chat) that researches the web (Fi
 - **Frontend:** Next.js + TypeScript (`frontend/`)
 - **LLM:** Google Gemini only
 - **Storage:** Supabase
-- **Sentiment:** runs locally (ONNX)
+- **Sentiment and emotions:** two small local ONNX models; no keyword or word lists anywhere
 
 Original spec: the PRD the project started from, referenced below as "PRD §n".
 
@@ -19,8 +19,15 @@ npm run setup               # once: npm install + Python venv (backend/.venv) + 
 npm run dev                 # backend :4000 (auto-reload) + frontend :3000
 npm test                    # pytest: backend/tests
 npm run typecheck           # frontend TypeScript
-npm run sentiment:bench     # real model on EN/HI/Hinglish samples, with latency
+npm run sentiment:bench     # real sentiment model on EN/HI/Hinglish samples, with latency
+npm run emotion:eval        # emotion model accuracy on the held-out test set
 ```
+
+Retraining the emotion model needs extra packages once:
+- `npm run setup:train` installs PyTorch and friends.
+- `npm run emotion:train` retrains: about 3 min on Apple silicon, needing about 2 GB of free RAM.
+
+The trained weights (`models/emotion/*/model_int8.onnx`, `tokenizer.json`) are git-ignored, so a fresh clone must run `emotion:train` once. The app still works without them; emotion signals are just unavailable.
 
 Run only the backend with `cd backend && .venv/bin/python -m app --reload`. Python dependencies are in `backend/requirements.txt`; dev/test extras are in `backend/requirements-dev.txt`.
 
@@ -38,7 +45,7 @@ backend/app/
   agent/runtime.py      THE TURN PIPELINE (start here): message → sentiment → behaviour → LLM + tools → memory
   agent/lab.py          sentiment lab + conversation replay (no LLM, no writes)
   api/routes.py         HTTP endpoints + SSE stream (the JSON contract with the frontend)
-  sentiment/            classifier.py (ONNX), patterns.py (EN/HI/Hinglish regexes), frustration.py (scoring + smoothing)
+  sentiment/            classifier.py (sentiment ONNX), emotion.py (fine-tuned e5-small, 8 emotion signals), frustration.py (scoring + smoothing)
   behaviour/controller.py  5 modes, hysteresis, and the per-mode policy text the LLM must follow
   context/prompt.py     system prompt + recent-message window (tool rules live in tool_guide())
   memory/memory.py      after-reply fact extraction, rolling summary, handover note
@@ -48,7 +55,10 @@ backend/app/
   tools/hyperbrowser.py browser_open/snapshot/click/type/screenshot/close, browser_task
   storage/              repository.py (interface), supabase_store.py, memory_store.py
 backend/tests/          one test file per module + test_runtime.py (scripted fake Gemini)
+backend/training/       emotion model: data/train.json, data/test_set.py (held-out, never trained on),
+                        generate_data.py (Gemini, offline), train_emotion.py, evaluate.py
 backend/scripts/        download_model.py, sentiment_bench.py
+models/                 sentiment/ (downloaded) and emotion/e5-small-emotion/ (trained; config.json = labels, thresholds, metrics)
 frontend/
   lib/types.ts          API types: must match what the backend sends
   lib/useAgent.ts       all UI state: bootstrap snapshot + live SSE events
@@ -62,7 +72,8 @@ supabase/migrations/    database schema
 | Change how a mode talks | `backend/app/behaviour/controller.py` → `policy_for()` guidance lines |
 | Change mode thresholds | dashboard Settings tab (stored in `agent_settings`); defaults in `backend/app/defaults.py` |
 | Change when tools get used | `backend/app/context/prompt.py` → `tool_guide()` |
-| Detect a new phrase (anger, human request, Hinglish…) | `backend/app/sentiment/patterns.py`, then add a case to `tests/test_frustration.py` |
+| Detect something the model misses (e.g. a Hinglish phrasing) | add labelled examples to `backend/training/data/train.json` (or `npm run emotion:data`), then `npm run emotion:train`. Never add word lists |
+| Add a new emotion signal | add it to `SIGNALS` in `training/evaluate.py`, add examples and test cases, retrain, then give it a weight in `frustration.py → EMOTION_WEIGHTS` |
 | Tune how fast frustration rises/falls | `backend/app/sentiment/frustration.py` → `SMOOTHING` |
 | Add a tool | a pydantic params model + `async def execute(params, ctx)` wrapped in `AgentTool` (see `tools/firecrawl.py`), registered in `main.py`; set `approval_reason` if it can buy/book/delete |
 | Change models / fallback order | dashboard Settings (main + memory model); `LLM_FALLBACK_MODELS` in `.env` |
@@ -72,9 +83,13 @@ supabase/migrations/    database schema
 ## How one message flows (`backend/app/agent/runtime.py`)
 
 1. **Saved first**: the user message is stored immediately; `client_message_id` makes retries idempotent.
-2. **Sentiment**: local ONNX model (≈10 ms), lexicon fallback if the model is missing.
-3. **Frustration score** (0–100): classifier + phrase patterns + repeats + failed tools + unresolved issues, smoothed. It rises fast and falls slowly, so one calm message never resets it.
-4. **Behaviour mode**: normal → concerned (30) → frustrated (50) → angry (70) → human takeover (90). Escalation is immediate; stepping down is one level at a time with hysteresis. An explicit "talk to a human" always means takeover.
+2. **Sentiment + emotions**: two local models run in parallel (≈10 ms).
+   - Sentiment says negative, neutral or positive.
+   - The emotion model scores human_request, anger, frustration, urgency, escalation, confusion, sarcasm and satisfaction.
+3. **Frustration score** (0–100): sentiment + detected emotions + style (caps, "!!!") + repeats + failed tools + unresolved issues, smoothed. It rises fast and falls slowly, so one calm message never resets it.
+4. **Behaviour mode**: normal → concerned (30) → frustrated (50) → angry (70) → human takeover (90, only from angry). Escalation is immediate; stepping down is one level at a time with hysteresis.
+   - A *possible* human request only adds policy guidance: Gemini calls the `handover_to_human` tool if the request is clear, or asks once if not.
+   - The emotion model alone never locks the chat.
 5. **Prompt**: policy for the mode + known facts ("never ask again") + current task + failed actions + summary + last 16 messages.
 6. **Gemini + tools loop**: the reply streams to the UI over SSE and is saved every ~1.2 s.
 7. **Memory**: a cheap model extracts facts/task/issues and folds old messages into the summary.
@@ -85,6 +100,10 @@ Turns run one at a time (an `asyncio.Lock`), so state never interleaves. Every d
 
 - **API contract**: the JSON field names the backend sends are mirrored in `frontend/lib/types.ts`. Change both together. Errors are returned as `{"error": "..."}`.
 - **Approvals**: anything that buys, books, pays, signs up, deletes or enters credentials must go through the approval gate (`approval_reason` + `ApprovalRequiredError`). Never bypass it.
+- **Human takeover is deterministic code** (`_start_requested_handover` / `_handle_takeover` in `runtime.py`). It's triggered by the `handover_to_human` tool, or by frustration ≥ 90 from Angry. The emotion model only suggests.
+- **No word lists for emotions.** Detection improves through training data and retraining.
+  - `npm test` includes a regression test that fails if the installed model drops below macro-F1 0.75 or human recall 0.90 on the held-out set.
+  - `train_emotion.py` refuses to install a model that scores worse than the current one.
 - **Settings precedence**: values in the `agent_settings` table win over `.env`. `.env` only seeds the row on first boot. To change the model: dashboard Settings, or SQL `update agent_settings set llm_model = '…';` and restart.
 - **Secrets** stay in the backend (`.env`). The browser never talks to Supabase. Logs carry labels, not message bodies.
 - **Gemini only**: don't add other LLM SDKs unless asked.
@@ -92,6 +111,8 @@ Turns run one at a time (an `asyncio.Lock`), so state never interleaves. Every d
 ## Gotchas
 
 - The Gemini SDK retries internally with long backoff, which looks like a hang; we set `HttpRetryOptions(attempts=1)` and do our own retries and fallback in `llm/gemini.py`.
+- **Score the emotion model one message at a time**, as the app does. Dynamic int8 quantization scales activations per call, so batched scoring gives slightly different, optimistic numbers. `evaluate.py` already does this.
+- **Training on an 8 GB Mac:** PyTorch needs about 2 GB of free RAM. If the job sits at 0% CPU in state "U", it's starved for memory; close apps and rerun. A bigger model (e5-base) didn't fit and was dropped.
 - Gemini's JSON-schema support is safest without `$ref`: build schemas with `llm/schema.py → json_schema()`, which inlines them.
 - Postgres `numeric` columns come back from PostgREST as strings: `storage/supabase_store.py` converts the score columns to floats.
 - The project path contains a space: in the frontend use `fileURLToPath`, never `new URL(...).pathname`.
@@ -115,3 +136,11 @@ Newest last. One line per decision: **what**, and **why**.
 - 2026-12-01: **No re-search after a vague complaint**: Gemini re-ran web_search after "this isn't what I wanted", then asked a question anyway (wasted ~3 s + a Firecrawl call). The prompt now says to ask one question (or change approach when questions are off) instead.
 - 2026-12-01: **Backend rewritten in Python (FastAPI)**, frontend kept in Next.js/TypeScript (user's choice). Same HTTP/SSE contract, so the frontend didn't change; same behaviour and tests, ported to pytest. Supersedes the earlier Node/Fastify server, along with its Node-specific fixes (`ws` for supabase-js).
 - 2026-12-01: **Two top-level apps only, `backend/` and `frontend/`**: the shared TypeScript package was folded into `frontend/lib/types.ts`, since the frontend is its only user now. Each module is one plainly named file, so it's easy to find and edit.
+- 2026-12-01: **Emotion detection by a fine-tuned local model, no word lists** (user's requirement: small, fast, local; no keyword lists). Measured on a hand-written held-out set of 143 EN/HI/Hinglish messages:
+  - word lists: macro-F1 0.56, human-request recall 37%;
+  - frozen e5 + classifier: macro-F1 0.65–0.74;
+  - **fine-tuned multilingual-e5-small, int8: macro-F1 0.79, exact match 74%, human recall 95% / precision 78%, ordinary messages left alone 83%, 3 ms, 118 MB.**
+
+  Trained on about 3,500 Gemini-generated examples, generated once and offline. e5-base was about 3× bigger and didn't fit in 8 GB RAM for training, so it was dropped. 95%+ exact match across 8 overlapping emotions isn't realistic from synthetic data: validation reached 0.83 against 0.79 on the held-out set, because the model learns Gemini's writing style. The next gain should come from real, corrected user messages.
+- 2026-12-01: **Model-detected human requests never lock the chat.** Even at 0.95 confidence, some ordinary messages scored as human requests ("I'm human too, you know"). So the model only adds policy guidance, and Gemini hands over via the `handover_to_human` tool: immediately if the request is clear, after one question if not. The takeover itself stays deterministic code.
+

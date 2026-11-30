@@ -3,7 +3,7 @@
 A locally running, single-conversation AI agent:
 - **Research:** reads the live web with Firecrawl.
 - **Action:** operates a real browser with Hyperbrowser.
-- **Adaptation:** changes how it communicates based on the user's emotional state (local ONNX sentiment → frustration engine → Behaviour Controller).
+- **Adaptation:** changes how it communicates based on the user's emotional state (local ONNX sentiment and emotion models → frustration engine → Behaviour Controller; no word lists).
 
 | Part | Tech |
 |---|---|
@@ -53,7 +53,9 @@ supabase/           migrations
 | `npm test` | backend tests (pytest) |
 | `npm run typecheck` | frontend TypeScript |
 | `npm run sentiment:bench` | multilingual samples through the real model, with latency |
-| `npm run model:download` | fetch the ONNX model |
+| `npm run model:download` | fetch the sentiment ONNX model |
+| `npm run emotion:eval` | emotion model accuracy on the held-out test set |
+| `npm run setup:train` then `npm run emotion:train` | retrain the emotion model (~3 min; needed once on a fresh clone, since its weights aren't in git) |
 
 ## Configuration
 
