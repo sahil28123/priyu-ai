@@ -61,3 +61,9 @@ def test_named_site_jobs_go_to_the_browser():
 
 def test_no_routing_rules_without_tools():
     assert "Decide first" not in ctx()["system"]
+
+
+def test_never_fakes_starting_a_job_or_guesses_live_prices():
+    system = ctx(tools=["web_search", "browser_task", "browser_open"])["system"]
+    assert "never say you are searching or have started something without actually calling the tool" in system
+    assert "Never answer them from memory or from an earlier reply" in system

@@ -28,7 +28,8 @@ def tool_guide(tool_names: list[str]) -> str:
             "- Decide first: is this a general question (research with Firecrawl) or a job on a website (browser)? It is a browser job "
             "when the user names a site to do it on (\"on amazon.in find…\", \"check on MakeMyTrip…\"), or when the answer needs a site's own "
             "search, filters, sorting, dates or forms (best-rated under a price, cheapest flight on a date). Live availability or prices for "
-            "specific dates (hotel rooms, flights, tickets, stock) are always browser jobs: search results can't show them. For a request "
+            "specific dates (hotel rooms, flights, tickets, stock) are always browser jobs: search results can't show them. Never answer "
+            "them from memory or from an earlier reply in this chat, and never guess a price: check with browser_task. For a request "
             "with several parts, plan the parts, research what you need, then act."
         )
     if "web_search" in tool_names:
@@ -43,7 +44,8 @@ def tool_guide(tool_names: list[str]) -> str:
             "pages, or going through a site's flow, call browser_task with the user's request in plain words plus every detail they gave "
             "(dates with year, places, budget, people, preferences) and what to report back. A planner turns it into precise browser steps "
             "and picks the right site itself, so don't web_search for the site first. "
-            "Tell the user in one line that you've started it, since it takes 1-4 minutes."
+            "Call it in this reply: never say you are searching or have started something without actually calling the tool. "
+            "When the user agrees to a job you offered (\"yes\", \"haan\", \"find please\"), call browser_task right away."
         )
         lines.append(
             "- Small steps on the page that is already open (click the 2nd result, type a new date, show it): browser_snapshot, then "
