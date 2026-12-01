@@ -2,15 +2,17 @@
 
 Fine-grained actions (open / click / type / screenshot) run over Playwright CDP on a Hyperbrowser
 session that stays open per conversation (closed after 5 idle minutes). `browser_task` hands a whole
-multi-step job to Hyperbrowser's browser-use agent: Gemini first rewrites the request into a precise brief
-(tools/task_brief.py), the agent runs it (on Gemini by default) in the conversation's browser session, and
-its steps stream to the timeline.
+multi-step job to Hyperbrowser's OpenAI CUA (computer-use agent): Gemini first rewrites the request into a precise
+brief (tools/task_brief.py), CUA runs it in the conversation's browser session, and
+its steps stream to the timeline. If the agent needs a detail it doesn't have, it pauses ("NEED_INPUT"), the
+browser stays open, the chat asks the user, and browser_task(continue_previous=true) resumes on the same page.
 
 Safety: purchases, bookings, payments, sign-ups, deletions and credential/payment fields need explicit
 approval. Both the label the model passes and the real element text are checked.
 """
 
 import asyncio
+import json
 import re
 import time
 from collections.abc import Awaitable, Callable
@@ -18,13 +20,13 @@ from dataclasses import dataclass
 from pathlib import Path
 
 from hyperbrowser import AsyncHyperbrowser
-from hyperbrowser.models import CreateSessionParams, StartBrowserUseTaskParams
+from hyperbrowser.models import CreateSessionParams, StartCuaTaskParams
 from playwright.async_api import Browser, Page, async_playwright
 from pydantic import BaseModel, Field, HttpUrl
 
 from ..text import new_id, truncate
 from .registry import AgentTool, ApprovalRequiredError, ToolContext, ToolError, ToolResult
-from .task_brief import Brief, render_brief
+from .task_brief import Brief, parse_need_input, render_brief, render_continuation
 
 SENSITIVE_ACTION = re.compile(
     r"\b(?:buy|purchase|pay(?:ment)?|checkout|check out|place (?:the |my )?order|order now|book now|reserve now|"
@@ -88,7 +90,7 @@ class HyperbrowserSessions:
             s.last_used = time.monotonic()
             return s
         ctx.progress("Starting Hyperbrowser session")
-        detail = await self.client.sessions.create(CreateSessionParams(timeout_minutes=15, **self.session_options))
+        detail = await self.client.sessions.create(CreateSessionParams(timeout_minutes=30, **self.session_options))
         try:
             if self._playwright is None:
                 self._playwright = await async_playwright().start()
@@ -158,31 +160,58 @@ class ScreenshotParams(BaseModel):
 
 
 class TaskParams(BaseModel):
-    task: str = Field(min_length=10, description="What the user wants done, in plain words, with every detail they gave "
-                                                  "(dates, places, budget, people, preferences) and what to report back")
+    task: str = Field(min_length=2, description="What the user wants done, in plain words, with every detail they gave "
+                                                 "(dates, places, budget, people, preferences) and what to report back; or, "
+                                                 "with continue_previous, the user's answer (e.g. \"Goa\")")
     start_url: HttpUrl | None = Field(None, description="Only if the user named a site or you already know the right page")
     max_steps: int = Field(25, ge=3, le=50)
+    continue_previous: bool = Field(False, description="True when `task` is the user's answer to a question the browser agent "
+                                                       "asked (needs_input): the paused task resumes in the same browser")
 
 
 def _wrap(err: Exception) -> Exception:
     if isinstance(err, (ToolError, ApprovalRequiredError)):
         return err
+    if "Maximum number of active sessions" in str(err):
+        return ToolError("Hyperbrowser: another browser session is still open and this plan allows only one at a time. "
+                         "Close it (browser_close, or wait for it to time out) and try again.")
     status = getattr(err, "status_code", None)
     transient = bool(getattr(err, "retryable", False)) or (isinstance(status, int) and (status == 429 or status >= 500))
     return ToolError(f"Hyperbrowser: {err}", transient=transient)
 
 
 def _step_goal(step) -> str:
-    """The agent's stated next goal for a step (field names differ between browser-use versions)."""
-    out = getattr(step, "model_output", None)
-    brain = getattr(out, "current_state", None) or out
-    return (getattr(brain, "next_goal", None) or "").strip()
+    """A one-line description of a CUA step: its text if it wrote any, else the computer actions it took."""
+    if (getattr(step, "output_text", None) or "").strip():
+        return step.output_text.strip()
+    def as_dict(x) -> dict:
+        if isinstance(x, dict):
+            return x
+        return x.model_dump() if hasattr(x, "model_dump") else dict(getattr(x, "__dict__", {}))
+
+    def describe(action: dict) -> str:
+        detail = action.get("text") or action.get("url") or " ".join(action.get("keys") or [])
+        where = f" at ({action['x']}, {action['y']})" if not detail and "x" in action and "y" in action else ""
+        return f"{action.get('type', 'action')} {detail}".strip() + where
+
+    actions = []
+    for item in map(as_dict, getattr(step, "output", None) or []):
+        if item.get("type") == "computer_call":  # {"actions": [{"type": "click", "x": .., "y": ..}, ...]}
+            raw = item.get("actions") or ([item["action"]] if item.get("action") else [])
+            actions += [describe(as_dict(a)) for a in raw if as_dict(a).get("type") != "screenshot"]
+        elif item.get("type") == "function_call":  # e.g. go_to_url {"url": ...}
+            try:
+                args = json.loads(item.get("arguments") or "{}")
+            except ValueError:
+                args = {}
+            actions.append(f"{item.get('name', 'call')} {args.get('url', '')}".strip())
+    return ", ".join(actions)
 
 
 Planner = Callable[[str, str | None, dict], Awaitable[Brief | None]]
 
 
-def create_hyperbrowser_tools(api_key: str, screenshot_dir: Path, screenshot_url_prefix: str, task_timeout_s: float = 300,
+def create_hyperbrowser_tools(api_key: str, screenshot_dir: Path, screenshot_url_prefix: str, task_timeout_s: float = 600,
                               planner: Planner | None = None, agent_llm: str | None = None, solve_captchas: bool = False):
     client = AsyncHyperbrowser(api_key=api_key)
     session_options = {"adblock": True, **({"solve_captchas": True} if solve_captchas else {})}
@@ -276,56 +305,87 @@ def create_hyperbrowser_tools(api_key: str, screenshot_dir: Path, screenshot_url
     async def browser_close(_p: EmptyParams, ctx: ToolContext) -> ToolResult:
         return ToolResult("Browser session closed." if await sessions.close(ctx.conversation_id) else "No browser session was open.")
 
+    paused: dict[str, dict] = {}  # conversation → task waiting for the user's answer
+
     async def browser_task(p: TaskParams, ctx: ToolContext) -> ToolResult:
         start_url = str(p.start_url) if p.start_url else None
+        waiting = paused.pop(ctx.conversation_id, None)
         brief = None
-        if planner:
-            ctx.progress("Gemini is writing a step-by-step brief for the browser agent")
-            brief = await planner(p.task, start_url, ctx.facts)
-            # The planner reads intent in any language, so it also catches "ticket book kar do" that the regex gate misses.
-            if brief and brief.needs_irreversible_action and not ctx.approved:
-                raise ApprovalRequiredError(f"This task may buy, book, pay or submit something: {brief.goal}")
-            ctx.progress(f"Plan: {brief.goal} ({len(brief.steps)} steps)" if brief else "Planner unavailable; using the request as written")
-        task = render_brief(brief, p.task, start_url, ctx.approved)
+        if p.continue_previous and waiting:
+            s = await sessions.ensure(ctx.conversation_id, ctx)
+            same = s.id == waiting["session_id"]
+            ctx.progress("Continuing the paused task with your answer" + ("" if same else " (the browser had closed, so starting it again)"))
+            task = render_continuation(waiting, p.task, same, ctx.approved)
+            base_task = waiting["task"]
+        else:
+            if planner:
+                ctx.progress("Gemini is writing a step-by-step brief for the browser agent")
+                brief = await planner(p.task, start_url, ctx.facts)
+                # The planner reads intent in any language, so it also catches "ticket book kar do" that the regex gate misses.
+                if brief and brief.needs_irreversible_action and not ctx.approved:
+                    raise ApprovalRequiredError(f"This task may buy, book, pay or submit something: {brief.goal}")
+                ctx.progress(f"Plan: {brief.goal} ({len(brief.steps)} steps)" if brief else "Planner unavailable; using the request as written")
+            task = base_task = render_brief(brief, p.task, start_url, ctx.approved)
+            s = await sessions.ensure(ctx.conversation_id, ctx)
 
-        # Reuse this conversation's browser (so follow-ups continue on the same page) and keep it open afterwards.
-        open_session = sessions.get(ctx.conversation_id)
-        params = StartBrowserUseTaskParams(
-            task=task, max_steps=p.max_steps, max_failures=3, use_vision=True, llm=agent_llm,
-            **({"session_id": open_session.id, "keep_browser_open": True} if open_session else
-               {"session_options": CreateSessionParams(timeout_minutes=10, **session_options)}),
-        )
-        job = None
+        keep_open = False
         try:
-            job = await client.agents.browser_use.start(params)
-            if job.live_url:
-                ctx.progress(f"Browser agent running, watch live: {job.live_url}")
-            seen = 0
-            while True:
-                await asyncio.sleep(3)
-                res = await client.agents.browser_use.get(job.job_id)
-                steps = (res.data.steps if res.data else None) or []
-                for i, step in enumerate(steps[seen:], seen + 1):
-                    goal = _step_goal(step)
-                    if goal:
-                        ctx.progress(f"Step {i}: {truncate(goal, 140)}")
-                seen = len(steps)
-                if res.status in ("completed", "failed", "stopped"):
-                    break
-        except asyncio.CancelledError:  # timed out or the turn was cancelled: don't leave the agent running
-            if job:
-                try:
-                    await client.agents.browser_use.stop(job.job_id)
-                except Exception:
-                    pass
-            raise
-        except Exception as err:
-            raise _wrap(err) from err
-        if res.status != "completed":
-            raise ToolError(f"Browser agent {res.status} after {seen} steps: {res.error or 'no result'}")
-        final = (res.data and res.data.final_result) or "The browser agent finished without a final result."
-        return ToolResult(final, {"job_id": job.job_id, "status": res.status, "steps": seen, "live_url": job.live_url,
-                                  "brief": brief.model_dump() if brief else None, "agent_llm": agent_llm})
+            # The conversation's own browser. It stays open only while a job waits for the user's answer; otherwise it's
+            # closed as soon as the job ends, so it doesn't use Hyperbrowser time or block the next session.
+            params = StartCuaTaskParams(task=task, max_steps=p.max_steps, max_failures=3, llm=agent_llm,
+                                        session_id=s.id, keep_browser_open=True)
+            job = None
+            try:
+                job = await client.agents.cua.start(params)
+                ctx.progress(f"Browser agent running, watch live: {job.live_url or s.live_url}")
+                seen = 0
+                while True:
+                    await asyncio.sleep(3)
+                    s.last_used = time.monotonic()
+                    res = await client.agents.cua.get(job.job_id)
+                    steps = (res.data.steps if res.data else None) or []
+                    for i, step in enumerate(steps[seen:], seen + 1):
+                        goal = _step_goal(step)
+                        if goal:
+                            ctx.progress(f"Step {i}: {truncate(goal, 140)}")
+                    seen = len(steps)
+                    if res.status in ("completed", "failed", "stopped"):
+                        break
+            except asyncio.CancelledError:  # timed out or the turn was cancelled: don't leave the agent running
+                if job:
+                    try:
+                        await client.agents.cua.stop(job.job_id)
+                    except Exception:
+                        pass
+                raise
+            except Exception as err:
+                raise _wrap(err) from err
+            if res.status != "completed":
+                raise ToolError(f"Browser agent {res.status} after {seen} steps: {res.error or 'no result'}. Nothing was found; tell the user it failed.")
+            final = (res.data and res.data.final_result) or "The browser agent finished without a final result."
+            data = {"job_id": job.job_id, "session_id": s.id, "status": res.status, "steps": seen, "live_url": job.live_url or s.live_url,
+                    "brief": brief.model_dump() if brief else None, "agent_llm": agent_llm}
+
+            need = parse_need_input(final)
+            if need:
+                question, progress = need
+                keep_open = True
+                s.last_used = time.monotonic() + 600  # paused: keep the browser ~15 min while the user answers
+                paused[ctx.conversation_id] = {"task": base_task, "question": question, "progress": progress, "session_id": s.id}
+                ctx.progress(f"Paused, needs your input: {question}")
+                return ToolResult(
+                    f"The browser agent paused and needs this from the user: {question}\n"
+                    f"Progress so far: {progress or 'not stated'}\n\n"
+                    "Ask the user exactly this, in one short message (this question is required even if questions are otherwise "
+                    "discouraged). When they answer, call browser_task with continue_previous=true and their answer as `task`: "
+                    "the same browser continues from where it stopped (it stays open for about 15 minutes).",
+                    {**data, "status": "needs_input", "question": question},
+                )
+            return ToolResult(final, data)
+        finally:
+            if not keep_open:
+                await asyncio.shield(asyncio.ensure_future(sessions.close(ctx.conversation_id)))
+                ctx.progress("Browser closed")
 
     def click_reason(p: ClickParams) -> str | None:
         return f"Clicking “{p.label}” may purchase, submit or delete something." if SENSITIVE_ACTION.search(p.label) else None
@@ -353,7 +413,7 @@ def create_hyperbrowser_tools(api_key: str, screenshot_dir: Path, screenshot_url
         AgentTool("browser_close", "Close the browser session when browsing is finished.", "hyperbrowser", EmptyParams, browser_close, timeout_s=20),
         AgentTool("browser_task", "Do a multi-step job on real websites with an autonomous browser agent (searching with filters, "
                   "comparing options across pages, filling forms up to the final step). Pass the user's request in plain words with every "
-                  "detail they gave; a planner turns it into precise browser steps. Takes 1-4 minutes. E.g. \"find 3 hotels in Ubud under "
+                  "detail they gave; a planner turns it into precise browser steps. Takes 1-10 minutes. E.g. \"find 3 hotels in Ubud under "
                   "₹5000/night for 12-14 Jan 2027, report name, price, rating, link\". Must not purchase, book, pay or submit personal data "
                   "unless the user approved.",
                   "hyperbrowser", TaskParams, browser_task, timeout_s=task_timeout_s, approval_reason=task_reason),

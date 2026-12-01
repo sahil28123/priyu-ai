@@ -21,7 +21,7 @@ Chat with it like a WhatsApp thread in English, Hindi or Hinglish. Ask a questio
 | | |
 |---|---|
 | 🔎 **Researches** | Searches and reads the live web with [Firecrawl](https://www.firecrawl.dev), and cites its sources. |
-| 🌐 **Acts on websites** | Gemini turns your request into a step-by-step plan, then a browser agent on [Hyperbrowser](https://hyperbrowser.ai) carries it out on real sites. You can watch it live. |
+| 🌐 **Acts on websites** | Gemini turns your request into a step-by-step plan, then OpenAI's computer-use agent (CUA) on [Hyperbrowser](https://hyperbrowser.ai) carries it out on real sites. If it needs a detail you didn't give, it pauses, asks you, and carries on in the same browser. You can watch it live. |
 | 💬 **Reads the room** | Two small local models score every message for sentiment and 8 signals: frustration, anger, urgency, escalation, confusion, sarcasm, satisfaction and requests for a human. They take about 10 ms, with no API calls and no keyword lists. |
 | 🎚️ **Adapts** | A frustration score moves the agent through 5 behaviour modes, from *normal* to *human takeover*, each changing its tone, length and next step. |
 | 🛡️ **Asks before risky actions** | Buying, booking, paying, signing up, deleting or entering credentials always waits for your approval. |
@@ -46,7 +46,7 @@ Chat with it like a WhatsApp thread in English, Hindi or Hinglish. Ask a questio
    RULES: under 6000 INR per person · never invent data · do NOT book or pay
    RETURN: airline, departure time, price per person
    ```
-2. **Hyperbrowser's browser agent runs it.** Each step appears in the Timeline with a live-view link, so you can watch the browser.
+2. **OpenAI CUA runs it on Hyperbrowser.** Each step appears in the Timeline with a live-view link, so you can watch the browser.
 3. **The agent checks the result**, then replies with a short table of options and links.
 
 If you then say "book the first one", it stops and asks for approval in the chat. It never pays on its own.
@@ -197,7 +197,7 @@ Most settings can be changed in the dashboard's **Settings** tab, and are stored
 - **Gemini:** main model (default `gemini-3.5-flash-lite`), memory model and thinking level. If a model is overloaded, the agent falls back to the next one in `LLM_FALLBACK_MODELS` and skips the failing model for 2 minutes.
 - **Behaviour:** mode thresholds and hysteresis.
 - **Tools:** toggles and the maximum number of tool rounds per reply.
-- **Browser agent model:** `HYPERBROWSER_AGENT_LLM` in `.env` (default `gemini-3.8-flash`).
+- **Browser agent:** Hyperbrowser's OpenAI CUA. Pick its model with `HYPERBROWSER_AGENT_LLM` in `.env` (e.g. `computer-use-preview`); leave it empty for Hyperbrowser's default.
 
 ## Built with
 

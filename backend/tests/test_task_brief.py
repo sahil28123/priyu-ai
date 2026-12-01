@@ -54,3 +54,27 @@ def test_rendered_brief_has_steps_rules_and_return_format():
 
 def test_safety_rule_dropped_only_when_approved():
     assert SAFETY_RULE not in render_brief(Brief(**BRIEF), "book it", None, approved=True)
+
+
+from app.tools.task_brief import parse_need_input, render_continuation  # noqa: E402
+
+
+def test_parse_need_input():
+    assert parse_need_input("Here are 3 hotels: ...") is None
+    q, progress = parse_need_input("NEED_INPUT: Which city should I search hotels in?\nPROGRESS: opened booking.com search page")
+    assert q == "Which city should I search hotels in?" and progress == "opened booking.com search page"
+
+
+def test_continuation_resumes_same_page_or_restarts():
+    paused = {"task": "GOAL: find hotels", "question": "Which city?", "progress": "on the search page"}
+    same = render_continuation(paused, "Goa", same_browser=True, approved=False)
+    assert "Do not start over" in same and "THE USER ANSWERED: Goa" in same and "YOUR PROGRESS SO FAR: on the search page" in same
+    assert SAFETY_RULE in same
+    assert "start this task again from the beginning" in render_continuation(paused, "Goa", same_browser=False, approved=False)
+
+
+def test_missing_detail_makes_the_agent_ask_right_away():
+    brief = Brief(**{**BRIEF, "missing": ["the destination"]})
+    prompt = render_brief(brief, "cheapest flight from Delhi on 20 Dec", None, approved=False)
+    assert "MISSING: the request doesn't say the destination" in prompt and "NEED_INPUT" in prompt
+    assert "MISSING" not in render_brief(Brief(**BRIEF), "hotels in ubud", None, approved=False)

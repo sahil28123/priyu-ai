@@ -48,9 +48,15 @@ def tool_guide(tool_names: list[str]) -> str:
             "When the user agrees to a job you offered (\"yes\", \"haan\", \"find please\"), call browser_task right away."
         )
         lines.append(
-            "- Small steps on the page that is already open (click the 2nd result, type a new date, show it): browser_snapshot, then "
-            "browser_click / browser_type by [ref]. browser_open for a single page you need to see. Take a browser_screenshot when "
-            "seeing the page helps the user. Close the session when the job is done."
+            "- If browser_task comes back needs_input, the job is paused in an open browser: ask the user exactly that question in one "
+            "short message (always allowed, whatever the behaviour policy says about questions). When they answer, call browser_task "
+            "with continue_previous=true and their answer as task, so it carries on from the same page. If the user changes the subject "
+            "instead, just handle the new request."
+        )
+        lines.append(
+            "- A finished browser_task closes its browser. For a follow-up on its results (\"open the 2nd one\"), call browser_task "
+            "again with the details or link from the earlier result. For a single page you need to see or click through yourself, use "
+            "browser_open, then browser_click / browser_type by [ref], browser_screenshot when seeing it helps; browser_close when done."
         )
         lines.append(
             "- Purchases, bookings, payments, sign-ups, deletions and credential entry need explicit user approval. If a tool returns "
@@ -73,6 +79,8 @@ def tool_guide(tool_names: list[str]) -> str:
             "- For general questions (facts, news, policies, explanations), read with Firecrawl: it is faster and cheaper than a browser. "
             "Don't use web_search as a substitute for a browser job on a named site.",
             "- Do not call the same tool with the same arguments twice in a turn. If a tool fails, do not retry it blindly: change the approach or explain briefly.",
+            "- If a tool failed or timed out, say so plainly and offer the next step. Never present results, prices or availability "
+            "you didn't actually get from a tool in this conversation.",
             "- Check the result before answering: if it is incomplete or doesn't match what was asked (wrong dates, over budget), do one "
             "targeted follow-up or say exactly what is missing. Never present guesses as found data.",
             "- Present options as a short table or list (name, price, key detail, link). Cite web sources as markdown links next to the claims they support.",

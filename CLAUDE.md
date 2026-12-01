@@ -80,7 +80,7 @@ supabase/migrations/    database schema
 | Change mode thresholds | dashboard Settings tab (stored in `agent_settings`); defaults in `backend/app/defaults.py` |
 | Change when tools get used | `backend/app/context/prompt.py` → `tool_guide()` |
 | Change how browser jobs are planned | `backend/app/tools/task_brief.py` → `SYSTEM` (what the brief contains) and `BASE_RULES` (rules every browser job follows) |
-| Change the browser agent's model | `HYPERBROWSER_AGENT_LLM` in `.env` (must be a model Hyperbrowser's browser-use supports) |
+| Change the browser agent's model | `HYPERBROWSER_AGENT_LLM` in `.env` (an OpenAI CUA model Hyperbrowser supports, e.g. `computer-use-preview`; empty = Hyperbrowser's default) |
 | Train on new real customer messages | put `{id, context, text}` rows in `backend/training/data/private/<export>/train_to_label.jsonl` (+ `test_to_label.jsonl`, split by conversation), `npm run emotion:label`, then `npm run emotion:train` |
 | Detect something the model misses (e.g. a Hinglish phrasing) | add labelled examples to `backend/training/data/train.json` (or `npm run emotion:data`), then `npm run emotion:train`. Never add word lists |
 | Add a new emotion signal | add it to `SIGNALS` in `training/evaluate.py`, add examples and test cases, retrain, then give it a weight in `frustration.py → EMOTION_WEIGHTS` |
@@ -123,6 +123,7 @@ Turns run one at a time (an `asyncio.Lock`), so state never interleaves. Every d
 - The Gemini SDK retries internally with long backoff, which looks like a hang; we set `HttpRetryOptions(attempts=1)` and do our own retries and fallback in `llm/gemini.py`.
 - **Score the emotion model one message at a time**, as the app does. Dynamic int8 quantization scales activations per call, so batched scoring gives slightly different, optimistic numbers. `evaluate.py` already does this.
 - **Training on an 8 GB Mac:** PyTorch needs about 2 GB of free RAM. If the job sits at 0% CPU in state "U", it's starved for memory; close apps and rerun. A bigger model (e5-base) didn't fit and was dropped.
+- **Hyperbrowser free plan: 1 open session at a time.** A browser left open blocks the next job (429 "Maximum number of active sessions"), so `browser_task` closes its browser as soon as a job ends, unless it's paused waiting for the user.
 - **Hyperbrowser free plan rejects `solve_captchas`** (402 Payment Required), so it's off unless `HYPERBROWSER_SOLVE_CAPTCHAS=true`.
 - Gemini's JSON-schema support is safest without `$ref`: build schemas with `llm/schema.py → json_schema()`, which inlines them.
 - Postgres `numeric` columns come back from PostgREST as strings: `storage/supabase_store.py` converts the score columns to floats.
@@ -177,4 +178,11 @@ Newest last. One line per decision: **what**, and **why**.
   - If the planner fails, the plain request runs. The planner also flags irreversible actions in any language, which go through the approval gate.
   - Firecrawl got `map_site` to find the exact page on a known site. `tool_guide()` now separates questions (research) from jobs (browser) and asks the model to check results before answering.
   - Tested live: the planner on a flight search; `browser_task` on a Hacker News task (4 steps, about 100 s); `map_site` on an airline site.
+- 2026-12-02: **Browser jobs ask mid-task and resume in the same browser** (user's request: a flight search without a destination froze).
+  - The browser agent can't talk to the user, so when it lacks a detail it finishes with `NEED_INPUT: <question>`. The planner also marks essential details as `missing`, so the agent asks as soon as the page opens instead of filling half a form first.
+  - `browser_task` returns needs_input, the session stays open (30-min session, closed after 15 idle minutes), and the chat asks the user. `browser_task(continue_previous=true, task=<answer>)` then resumes on the same page.
+  - Jobs always run in the conversation's own session. The planner puts the whole search in the URL where a site supports it (Google Flights `?q=`, Amazon `/s?k=`, Booking.com `searchresults`): one deep-linked search took about 2 min, against an 8-min timeout filling the same form.
+  - Tested live: Delhi flight without a destination → asked "Where would you like to fly to from Delhi?" → "Goa" → same session → IndiGo ₹9,238. That run took about 10 min in total, so jobs now have 10 min and a "stay focused" rule.
+- 2026-12-02: **Browser agent switched from browser-use (Gemini) to OpenAI CUA** (user's choice). Gemini still writes the brief; Hyperbrowser's CUA runs it. Same flight test (no destination → ask → Goa): asked after 14 s instead of 109 s, done in 102 s instead of 589 s. A deep-linked Mumbai→Bengaluru search finished in 56 s. CUA's steps (`computer_call` actions, `go_to_url` calls) are shown in the timeline; prices default to ₹.
+- 2026-12-02: **Browser closes when a job ends** (user saw a session still running after the job). It stays open only while a job is paused for the user's answer (about 15 min); otherwise it's closed right away. That saves Hyperbrowser time and keeps the free plan's single session free.
 
