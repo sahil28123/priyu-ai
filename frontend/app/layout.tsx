@@ -2,7 +2,7 @@ import type { Metadata, Viewport } from 'next';
 import './globals.css';
 
 export const metadata: Metadata = {
-  title: 'Adaptive Agent',
+  title: 'priyu-ai',
   description: 'A tool-using AI agent that adapts to the user’s state of mind.',
 };
 

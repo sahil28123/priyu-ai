@@ -110,7 +110,7 @@ async def lifespan(_app: FastAPI):
     await bus.drain()
 
 
-app = FastAPI(title="Adaptive Agent", lifespan=lifespan)
+app = FastAPI(title="priyu-ai", lifespan=lifespan)
 app.add_middleware(CORSMiddleware, allow_origins=config.web_origins, allow_methods=["GET", "POST", "PUT"], allow_headers=["*"])
 config.screenshot_dir.mkdir(parents=True, exist_ok=True)
 app.mount("/screenshots", StaticFiles(directory=config.screenshot_dir), name="screenshots")

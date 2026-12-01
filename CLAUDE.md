@@ -1,4 +1,4 @@
-# Adaptive Agent: project guide
+# priyu-ai: project guide
 
 A single-conversation AI agent (WhatsApp-style chat) that researches the web (Firecrawl), operates a real browser (Hyperbrowser), and changes how it talks based on the user's emotional state.
 

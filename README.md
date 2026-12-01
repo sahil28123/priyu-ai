@@ -4,7 +4,7 @@
 
 Chat with it like a WhatsApp thread in English, Hindi or Hinglish. Ask a question and it researches the live web. Ask for a job ("find me 3 hotels in Goa under ₹4000") and it plans the job, then drives a real browser to do it. Get annoyed and it notices: it stops asking questions, gets shorter and more focused, and offers a human when you need one.
 
-![Chat on the left, live agent intelligence on the right](docs/screenshot.png)
+![A Hinglish complaint detected as 99% frustration: the mode moves to Concerned and the agent changes its approach](docs/screenshot.png)
 
 <p align="center">
   <a href="#quick-start">Quick start</a> ·

@@ -111,7 +111,7 @@ export function ChatPanel({
           <Bot className="size-5" aria-hidden />
         </div>
         <div className="min-w-0 flex-1">
-          <h1 className="truncate text-[16px] font-medium leading-tight">Adaptive Agent</h1>
+          <h1 className="truncate text-[16px] font-medium leading-tight">priyu-ai</h1>
           <p className="truncate text-[12.5px] opacity-80" aria-live="polite">
             {subtitle(view)}
           </p>
