@@ -28,6 +28,7 @@ from test_set import TEST  # noqa: E402
 
 SIGNALS = ["human_request", "anger", "frustration", "urgency", "escalation", "confusion", "sarcasm", "satisfaction"]
 PRIVATE = BACKEND / "training" / "data" / "private"
+PUBLIC = BACKEND / "training" / "data" / "public"
 
 
 def real_test_set() -> list[tuple[str, set[str]]]:
@@ -74,6 +75,20 @@ async def evaluate(model_dir: Path, cases: list[tuple[str, set[str]]] = TEST) ->
     return m
 
 
+async def hindi_anger_check(model_dir: Path) -> dict | None:
+    """Anger precision/recall on BRIGHTER Hindi (npm run emotion:public). Informational only: BRIGHTER's anger is
+    often about news or politics, while ours is anger at the assistant or service, so low recall is expected."""
+    path = PUBLIC / "brighter_hin.json"
+    if not path.exists():
+        return None
+    rows = json.loads(path.read_text())
+    clf = EmotionClassifier(model_dir, timeout_s=30)
+    clf.warmup()
+    pred = [("anger" in (await clf.classify(r["text"]))["detected"]) for r in rows]
+    tp = sum(p and r["anger"] for p, r in zip(pred, rows))
+    return {"messages": len(rows), "precision": tp / max(1, sum(pred)), "recall": tp / max(1, sum(r["anger"] for r in rows))}
+
+
 if __name__ == "__main__":
     model_dir = Path(sys.argv[1]) if len(sys.argv) > 1 else config.emotion_model_dir
     for name, cases in (("hand-written", TEST), ("real", real_test_set())):
@@ -85,3 +100,6 @@ if __name__ == "__main__":
         print(f"  exact match {m['exact_match']:.0%} | macro-F1 {m['macro_f1']:.2f} | human P {m['human_precision']:.0%} R {m['human_recall']:.0%} "
               f"| ordinary left alone {m['ordinary_left_alone']:.0%} | {m['latency_ms_p50']:.1f} ms/msg")
         print("  per-signal F1: " + ", ".join(f"{s} {v:.2f}" for s, v in m["per_signal_f1"].items()))
+    h = asyncio.run(hindi_anger_check(model_dir))
+    if h:
+        print(f"Hindi anger check (BRIGHTER, {h['messages']} messages): precision {h['precision']:.0%}, recall {h['recall']:.0%}")

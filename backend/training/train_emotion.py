@@ -4,7 +4,8 @@
     backend/.venv/bin/python backend/training/train_emotion.py         # ~3 min on an Apple-silicon Mac
 
 Data: data/train.json (synthetic, in the repo) + data/private/*/train_labeled.jsonl (real customer messages labelled
-by label_real.py, git-ignored; rows marked uncertain are skipped).
+by label_real.py, git-ignored; rows marked uncertain are skipped) + data/public/goemotions.json (GoEmotions subset from
+prepare_public.py, used if present; --no-goemotions leaves it out).
 
 Steps: drop training messages that nearly duplicate held-out test messages → fine-tune (vocabulary
 frozen, ~21M trainable params, 6 epochs, best epoch by validation macro-F1) → tune one threshold per
@@ -34,7 +35,7 @@ sys.path.insert(0, str(BACKEND))
 sys.path.insert(0, str(BACKEND / "training"))
 sys.path.insert(0, str(BACKEND / "training" / "data"))
 from app.config import config  # noqa: E402
-from evaluate import PRIVATE, SIGNALS, evaluate, real_test_set  # noqa: E402
+from evaluate import PRIVATE, PUBLIC, SIGNALS, evaluate, hindi_anger_check, real_test_set  # noqa: E402
 from test_set import TEST  # noqa: E402
 
 BASE_MODEL = "intfloat/multilingual-e5-small"
@@ -63,6 +64,7 @@ def main() -> None:
     ap.add_argument("--out", default=str(config.emotion_model_dir))
     ap.add_argument("--force", action="store_true", help="install even if it scores lower than the current model")
     ap.add_argument("--seed", type=int, default=0)
+    ap.add_argument("--no-goemotions", action="store_true", help="leave out data/public/goemotions.json (used by default if present)")
     args = ap.parse_args()
     torch.manual_seed(args.seed)
     rng = np.random.default_rng(args.seed)
@@ -71,8 +73,12 @@ def main() -> None:
     data = json.loads((BACKEND / "training" / "data" / "train.json").read_text())
     real = [json.loads(line) for f in sorted(PRIVATE.glob("*/train_labeled.jsonl")) for line in f.open()]
     data += [r for r in real if not r["uncertain"]]
+    go_path = PUBLIC / "goemotions.json"
+    public = json.loads(go_path.read_text()) if go_path.exists() and not args.no_goemotions else []
+    data += public
     real_test = real_test_set()
-    print(f"{len(data)} examples ({sum(not r['uncertain'] for r in real)} real); test sets: {len(TEST)} hand-written, {len(real_test)} real", flush=True)
+    print(f"{len(data)} examples ({sum(not r['uncertain'] for r in real)} real, {len(public)} GoEmotions); "
+          f"test sets: {len(TEST)} hand-written, {len(real_test)} real", flush=True)
     texts = [d["text"] for d in data]
     Y = np.array([[s in d["labels"] for s in SIGNALS] for d in data], dtype=np.float32)
     tok = AutoTokenizer.from_pretrained(args.base)
@@ -199,6 +205,9 @@ def main() -> None:
     if new_real:
         print(f"real:      exact {new_real['exact_match']:.0%} | macro-F1 {new_real['macro_f1']:.2f} | human P {new_real['human_precision']:.0%} "
               f"R {new_real['human_recall']:.0%} | ordinary {new_real['ordinary_left_alone']:.0%}", flush=True)
+    hindi = asyncio.run(hindi_anger_check(staging))
+    if hindi:
+        print(f"hindi anger (BRIGHTER, informational): precision {hindi['precision']:.0%}, recall {hindi['recall']:.0%}", flush=True)
 
     # Install only if better on average over both test sets, and still above the regression test's floor.
     out = Path(args.out)

@@ -17,3 +17,6 @@ models/emotion/
 
 # Real customer data: never commit
 backend/training/data/private/
+
+# Public datasets: recreated by npm run emotion:public
+backend/training/data/public/

@@ -20,12 +20,13 @@ npm run dev                 # backend :4000 (auto-reload) + frontend :3000
 npm test                    # pytest: backend/tests
 npm run typecheck           # frontend TypeScript
 npm run sentiment:bench     # real sentiment model on EN/HI/Hinglish samples, with latency
-npm run emotion:eval        # emotion model accuracy on the held-out test sets (hand-written + real, if present)
+npm run emotion:eval        # emotion model accuracy on the held-out test sets (hand-written + real, if present) + Hindi check
+npm run emotion:public      # download GoEmotions subset (training) + BRIGHTER Hindi (test) into data/public/
 ```
 
 Retraining the emotion model needs extra packages once:
 - `npm run setup:train` installs PyTorch and friends.
-- `npm run emotion:train` retrains: about 3 min on Apple silicon, needing about 2 GB of free RAM.
+- `npm run emotion:train` retrains: about 3 min with synthetic data only, about 18 min with real + GoEmotions data, needing about 2 GB of free RAM.
 
 Models are never committed: `npm run model:download` fetches them, and it's part of `npm run setup`.
 - **Sentiment model:** comes from Horizon-Labs on Hugging Face.
@@ -59,8 +60,9 @@ backend/app/
   storage/              repository.py (interface), supabase_store.py, memory_store.py
 backend/tests/          one test file per module + test_runtime.py (scripted fake Gemini)
 backend/training/       emotion model: data/train.json, data/test_set.py (held-out, never trained on),
-                        generate_data.py (Gemini, offline), label_real.py (labels real messages), train_emotion.py, evaluate.py
+                        generate_data.py (Gemini, offline), label_real.py (labels real messages), prepare_public.py, train_emotion.py, evaluate.py
   data/private/         REAL customer messages (git-ignored, never commit): <export>/{train,test}_to_label.jsonl → *_labeled.jsonl
+  data/public/          GoEmotions subset + BRIGHTER Hindi (git-ignored, rebuilt by npm run emotion:public)
 backend/scripts/        download_model.py, sentiment_bench.py
 models/                 downloaded, git-ignored: sentiment/ and emotion/e5-small-emotion/ (config.json = labels, thresholds, metrics)
 frontend/
@@ -157,3 +159,13 @@ Newest last. One line per decision: **what**, and **why**.
     - hand-written set: macro-F1 0.79 → 0.82, human-request precision 78% → 100%, recall 95% → 89% (17/19).
   - Installed anyway (user's choice) and the human-recall floor was lowered from 90% to 85%: a missed request only skips the guidance, and Gemini still reads the message.
   - The real test set has only 33 messages with any signal, so its per-signal numbers are noisy; a person still needs to check its labels.
+- 2026-12-01: **v3: all real messages + GoEmotions**. The remaining 8,000 real messages were labelled by Claude subagents (Gemini billing had stopped), giving 16,529 usable real messages. Public datasets were added only where license and labels fit:
+  - GoEmotions (Apache 2.0) mapped subset, 5,763 examples, for training;
+  - BRIGHTER Hindi (CC-BY-4.0), for testing only (only its anger label matches ours);
+  - MELD (GPL-3.0) and DailyDialog (non-commercial) were left out: their licenses don't suit a commercial product and a public MIT model, and their Ekman labels don't match our signals.
+
+  An A/B on the same test sets:
+  - real + synthetic: real macro-F1 0.59, human recall 75%;
+  - **+ GoEmotions: real macro-F1 0.62, human recall 100%, exact 95%; Hindi anger recall 35% (14% without)**, so GoEmotions stays in and the trainer uses it by default.
+  - Hand-written set: macro-F1 0.79, human precision/recall 95%/95%.
+

@@ -4,3 +4,4 @@ transformers>=5.24
 onnx>=1.20
 onnxscript
 huggingface_hub>=0.30
+pyarrow>=18
