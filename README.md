@@ -80,3 +80,7 @@ The fallback model chain comes from `LLM_FALLBACK_MODELS` in `.env`.
 ## Docker
 
 `docker compose up --build` builds `backend/` (with the sentiment model baked in) and `frontend/`. Supabase isn't included; use a hosted project, or `supabase start`.
+
+## License
+
+[MIT](LICENSE). The emotion model on Hugging Face is MIT too.
