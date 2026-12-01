@@ -49,6 +49,7 @@ class AgentRuntime:
         self.store, self.bus, self.classifier, self.emotion, self.registry = store, bus, classifier, emotion, registry
         self.provider, self.memory = provider, memory
         self.fallback_models = fallback_models
+        self._user_words: list[str] = []  # the user's latest messages, so tools can check what was actually said
         self.model_overrides = model_overrides or {}
         self.on_reset = on_reset
         self.conversation: dict = {}
@@ -167,6 +168,7 @@ class AgentRuntime:
         sentiment, emotions = await asyncio.gather(self.classifier.classify(message["content"]), self.emotion.classify(message["content"]))
         recent = await self.store.list_messages(self.conversation_id, 14)
         previous_user = [m for m in recent if m["role"] == "user" and m["id"] != message["id"]]
+        self._user_words = [m["content"] for m in previous_user[-3:]] + [message["content"]]
         last_user_at = previous_user[-1]["created_at"] if previous_user else None
         tools = await self.store.list_tool_executions(self.conversation_id, 20)
         failed_since_last = sum(1 for t in tools if t["status"] in ("error", "timeout") and (not last_user_at or t["created_at"] > last_user_at))
@@ -442,6 +444,7 @@ class AgentRuntime:
         return await self.registry.execute(
             name, args, conversation_id=self.conversation_id, allow_autonomous=policy["allow_autonomous_tools"],
             failed_actions=state["failed_actions"], approved=approved, facts=state.get("previously_provided_info") or {},
+            user_words=self._user_words,
             progress=lambda note: self.bus.emit("tool.progress", {"tool": name, "note": note}, label=note),
         )
 

@@ -78,3 +78,22 @@ def test_missing_detail_makes_the_agent_ask_right_away():
     prompt = render_brief(brief, "cheapest flight from Delhi on 20 Dec", None, approved=False)
     assert "MISSING: the request doesn't say the destination" in prompt and "NEED_INPUT" in prompt
     assert "MISSING" not in render_brief(Brief(**BRIEF), "hotels in ubud", None, approved=False)
+
+
+def test_details_the_user_never_said_become_missing():
+    # The chat model's summary added "Delhi" and a checkout date from an earlier task; the planner "quoted" them anyway.
+    payload = {**BRIEF, "missing": [], "details": [
+        {"detail": "city: Delhi", "user_words": "Delhi"},                  # quote not in the user's messages → missing
+        {"detail": "check-in date: 24 Dec", "user_words": "24th"},          # really said → kept
+        {"detail": "check-out date: 25 Dec", "user_words": ""},             # nobody said it → missing
+        {"detail": "guests: 1 adult", "user_words": ""},                    # safe default → never asked
+    ]}
+    generate, _ = fake_generate(payload)
+    brief = run(write_brief(generate, "goSTOPS availability in Delhi for 24-25 Dec", user_words=["find stay in gostops", "24th"]))
+    assert brief.missing == ["city", "check-out date"]
+
+
+def test_without_user_words_nothing_is_second_guessed():
+    payload = {**BRIEF, "details": [{"detail": "city: Goa", "user_words": ""}]}
+    generate, _ = fake_generate(payload)
+    assert run(write_brief(generate, "hotels in Goa")).missing == []

@@ -208,7 +208,7 @@ def _step_goal(step) -> str:
     return ", ".join(actions)
 
 
-Planner = Callable[[str, str | None, dict], Awaitable[Brief | None]]
+Planner = Callable[[str, str | None, dict, list[str]], Awaitable[Brief | None]]
 
 
 def create_hyperbrowser_tools(api_key: str, screenshot_dir: Path, screenshot_url_prefix: str, task_timeout_s: float = 600,
@@ -320,7 +320,7 @@ def create_hyperbrowser_tools(api_key: str, screenshot_dir: Path, screenshot_url
         else:
             if planner:
                 ctx.progress("Gemini is writing a step-by-step brief for the browser agent")
-                brief = await planner(p.task, start_url, ctx.facts)
+                brief = await planner(p.task, start_url, ctx.facts, ctx.user_words)
                 # The planner reads intent in any language, so it also catches "ticket book kar do" that the regex gate misses.
                 if brief and brief.needs_irreversible_action and not ctx.approved:
                     raise ApprovalRequiredError(f"This task may buy, book, pay or submit something: {brief.goal}")

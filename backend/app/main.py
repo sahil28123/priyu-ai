@@ -65,11 +65,11 @@ async def lifespan(_app: FastAPI):
 
         from .tools.task_brief import write_brief
 
-        async def plan_browser_task(request: str, start_url: str | None, facts: dict):
+        async def plan_browser_task(request: str, start_url: str | None, facts: dict, user_words: list[str]):
             if not provider:
                 return None
             return await write_brief(lambda **kw: provider.generate(model=runtime.settings["llm_model"], fallback_models=config.fallback_models, **kw),
-                                     request, start_url, facts)
+                                     request, start_url, facts, user_words)
 
         host = "localhost" if config.host in ("0.0.0.0", "::") else config.host
         tools, browser_sessions = create_hyperbrowser_tools(config.hyperbrowser_key, config.screenshot_dir, f"http://{host}:{config.port}/screenshots",

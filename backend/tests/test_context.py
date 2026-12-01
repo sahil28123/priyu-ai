@@ -15,7 +15,8 @@ def ctx(policy="normal", state=None, summary=None, recent=None, tools=()):
 def test_known_facts_are_never_reasked():
     state = {**initial_state("c"), "previously_provided_info": {"city": "Ubud, Bali", "budget_per_night": "₹5,000"}}
     system = ctx(state=state)["system"]
-    assert "never ask for these again" in system and "budget_per_night: ₹5,000" in system
+    assert "don't ask again for the same thing" in system and "budget_per_night: ₹5,000" in system
+    assert "only use one for a new request" in system
 
 
 def test_embeds_behaviour_policy():
@@ -67,3 +68,8 @@ def test_never_fakes_starting_a_job_or_guesses_live_prices():
     system = ctx(tools=["web_search", "browser_task", "browser_open"])["system"]
     assert "never say you are searching or have started something without actually calling the tool" in system
     assert "Never answer them from memory or from an earlier reply" in system
+
+
+def test_old_task_details_are_not_reused_for_new_requests():
+    system = ctx(tools=["web_search", "browser_task", "browser_open"])["system"]
+    assert "never fill a gap with a detail from an earlier, different task" in system

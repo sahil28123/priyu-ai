@@ -41,6 +41,11 @@ SAFETY_RULE = ("Do NOT complete any purchase, booking, payment, sign-up or delet
 
 SYSTEM = """You write task briefs for an autonomous web-browsing agent. The agent is literal: it does exactly what the brief
 says, so be specific. Given the user's request (and details they already gave), produce:
+- details: FIRST, check every concrete value in the request (city, destination, origin, each date, number of people,
+  budget, product, site). For each, quote the user's words that state it for this request, or leave user_words empty if
+  the user's latest messages don't say it (it came from an earlier task or was assumed). Also add each value the job
+  needs but nobody gave (e.g. a checkout date when only "24th" was said) with empty user_words. Skip safe defaults the
+  user never needs to state: 1 adult / 1 guest, one-way flight, economy class, prices in INR.
 - goal: one sentence describing the end result.
 - start_url: the best website to start on (full https URL). Prefer the official or most suitable site for the request;
   use a search engine only when no site is obvious. When the site accepts the search in its URL, give the results URL
@@ -54,15 +59,28 @@ says, so be specific. Given the user's request (and details they already gave), 
   Put every concrete value in the steps: dates in full (with year), places, budget, number of people, sizes.
 - rules: 0-4 extra constraints specific to this request (e.g. "only direct flights", "prices in INR").
 - output: exactly what to return and in what format (e.g. "a list of 3 options: name, price, rating, link").
+- In goal, steps and start_url, never write a value the user didn't give for this request: use a placeholder such as
+  <city> or <check-out date> instead, and list it under missing.
 - missing: details the job can't be done without that the request and known details don't give and that you
   can't safely assume (e.g. the destination of a flight search, the city of a hotel search). Leave it empty when
   everything essential is there; never list nice-to-haves.
 - needs_irreversible_action: true only if the request clearly asks to buy, book, pay, sign up, submit personal
   data or delete something.
-Use only details from the request and the known details. Never invent names, accounts or personal data."""
+The assistant's summary of the request sometimes adds details from earlier, unrelated tasks in the chat. Check every
+concrete detail in it (city, destination, dates, number of people, budget) against the user's own latest messages: if
+the user didn't say it for this request, don't use it; list it under missing instead. A single date like "24th" is a
+check-in or travel date only: if the job also needs an end date, that is missing. Known details may also come from
+earlier, unrelated requests: use one only when the user's words clearly refer to it (e.g. "from home" → home city).
+Never invent names, accounts or personal data."""
+
+
+class DetailCheck(BaseModel):
+    detail: str = Field(description='e.g. "city: Delhi", "checkout date: 25 Dec"')
+    user_words: str = Field(description="The user's own words that state it for this request; empty if they didn't")
 
 
 class Brief(BaseModel):
+    details: list[DetailCheck] = Field(default_factory=list)
     goal: str
     start_url: str | None = None
     steps: list[str] = Field(default_factory=list)
@@ -75,12 +93,22 @@ class Brief(BaseModel):
 Generate = Callable[..., Awaitable[dict]]
 
 
+# Details with a safe default (1 adult/guest, one-way, economy, INR) never need asking, even if the model lists them.
+SAFE_DEFAULTS = ("guest", "adult", "passenger", "traveller", "traveler", "people", "person", "class", "currency", "trip type", "one-way")
+
+
+def _norm(text: str) -> str:
+    return " ".join(text.lower().split())
+
+
 async def write_brief(generate: Generate, request: str, start_url: str | None = None, facts: dict | None = None,
-                      now: datetime | None = None) -> Brief | None:
+                      user_words: list[str] | None = None, now: datetime | None = None) -> Brief | None:
     """Returns None if Gemini can't produce a usable brief; the caller then runs the plain request."""
     now = now or datetime.now(timezone.utc)
     known = "\n".join(f"- {k}: {v}" for k, v in (facts or {}).items()) or "(none)"
-    prompt = (f"Today is {now.strftime('%A %d %B %Y')}.\n\nUser request:\n{request}\n\n"
+    said = "\n".join(f"- {w}" for w in (user_words or [])) or "(not available)"
+    prompt = (f"Today is {now.strftime('%A %d %B %Y')}.\n\nRequest (as the assistant summarised it):\n{request}\n\n"
+              f"The user's own latest messages (oldest first):\n{said}\n\n"
               f"Preferred start page: {start_url or '(choose one)'}\n\nKnown details about the user:\n{known}")
     try:
         res = await generate(system=SYSTEM, prompt=prompt, json_schema=json_schema(Brief))
@@ -89,6 +117,18 @@ async def write_brief(generate: Generate, request: str, start_url: str | None = 
         return None
     if start_url:
         brief.start_url = start_url  # an explicit page from the chat model wins
+    # Anything the user didn't actually say for this request is missing, whatever the summary claimed. The model's quote
+    # only counts if it really appears in the user's messages: it sometimes "quotes" the summary instead.
+    said = _norm(" \n ".join(user_words or []))
+    for check in brief.details:
+        name = check.detail.split(":")[0].strip()
+        if any(d in name.lower() for d in SAFE_DEFAULTS):
+            continue
+        if user_words and not (check.user_words.strip() and _norm(check.user_words) in said):
+            brief.missing.append(name)
+    seen: set[str] = set()
+    brief.missing = [m for m in brief.missing
+                     if not any(d in m.lower() for d in SAFE_DEFAULTS) and not (m.lower() in seen or seen.add(m.lower()))]
     return brief if brief.goal and brief.steps else None
 
 
@@ -130,7 +170,7 @@ def render_continuation(paused: dict, answer: str, same_browser: bool, approved:
         where,
         f"THE TASK:\n{paused['task']}",
         f"YOU STOPPED TO ASK: {paused['question']}",
-        f"THE USER ANSWERED: {answer}",
+        f"THE USER ANSWERED: {answer}\n(Their answer replaces any placeholder or conflicting value in the task above.)",
         *([f"YOUR PROGRESS SO FAR: {paused['progress']}"] if paused.get("progress") else []),
         "RULES:\n" + "\n".join(f"- {r}" for r in rules),
     ])

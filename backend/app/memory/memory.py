@@ -17,16 +17,16 @@ class Fact(BaseModel):
 
 class MemoryUpdate(BaseModel):
     summary: str = Field(description="Updated rolling summary of the conversation before the recent window. Under 250 words.")
-    new_facts: list[Fact] = Field(description="Facts or preferences the user explicitly stated in the latest exchange, not already known")
-    current_task: str | None = Field(description="What the user currently wants done, or null if nothing is in progress")
+    new_facts: list[Fact] = Field(description="Lasting facts about the user stated in the latest exchange, not already known")
+    current_task: str | None = Field(description="What the user currently wants done, with its specific details, or null")
     unresolved_issues: list[str] = Field(description="Problems the user raised that are still unresolved, as short phrases. Empty if none.")
 
 
 SYSTEM = """You maintain the memory of an assistant's single long-running conversation with a user.
 Return JSON only. Be faithful: record only what the user actually said; never invent facts.
 - summary: fold the "messages leaving the window" into the existing summary. Keep decisions, results found, user preferences and open threads. If there is nothing to fold, return the existing summary unchanged.
-- new_facts: concrete information the user provided (names, locations, dates, budgets, preferences, constraints) from the latest exchange, so the assistant never asks for them again. Reuse an existing key when updating a value.
-- current_task: the task in progress after the latest exchange (null when done or none).
+- new_facts: lasting facts about the user from the latest exchange that will still matter for future requests: name, home city, language, family/travel companions, general preferences ("prefers nonstop flights", "vegetarian"). Do NOT store details of one search or booking (that trip's destination or dates, one hotel's name, one product's budget): those belong in current_task, and storing them as facts makes the assistant reuse them for unrelated requests. Reuse an existing key when updating a value.
+- current_task: the task in progress after the latest exchange, with the specific details the user gave for it (e.g. "cheapest flight Goa → Delhi on 24 Dec 2026, 1 adult"); null when done or none. A new, different request replaces it.
 - unresolved_issues: the complete current list. Drop issues the latest exchange resolved."""
 
 

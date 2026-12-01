@@ -43,7 +43,11 @@ def tool_guide(tool_names: list[str]) -> str:
             "- Jobs on websites (Hyperbrowser): for anything that needs searching with filters, dates or forms, comparing options across "
             "pages, or going through a site's flow, call browser_task with the user's request in plain words plus every detail they gave "
             "(dates with year, places, budget, people, preferences) and what to report back. A planner turns it into precise browser steps "
-            "and picks the right site itself, so don't web_search for the site first. "
+            "and picks the right site itself, so don't web_search for the site first. Pass only details the user gave for THIS "
+            "request, exactly as given: never fill a gap with a detail from an earlier, different task (another trip's destination, "
+            "another hotel's dates) and never complete partial ones (\"24th\" is a check-in date only: don't add a checkout date). "
+            "Don't ask for missing details yourself before starting a browser job: call browser_task with what you have, and the "
+            "browser agent opens the site, stops and asks the user for what's missing, then continues in the same browser. "
             "Call it in this reply: never say you are searching or have started something without actually calling the tool. "
             "When the user agrees to a job you offered (\"yes\", \"haan\", \"find please\"), call browser_task right away."
         )
@@ -123,7 +127,8 @@ def build_system_prompt(policy: dict, state: dict, summary: str | None, tool_nam
         "\n".join(policy_lines),
     ]
     if facts:
-        sections.append("## Information the user already provided (never ask for these again)\n" + "\n".join(f"- {k}: {v}" for k, v in facts.items()))
+        sections.append("## Things the user told you earlier (don't ask again for the same thing; only use one for a new request "
+                        "when the user clearly means it, e.g. their home city)\n" + "\n".join(f"- {k}: {v}" for k, v in facts.items()))
     if state.get("current_task"):
         sections.append(f"## Current task\n{state['current_task']}")
     if state.get("unresolved_issues"):
