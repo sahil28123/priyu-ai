@@ -3,9 +3,12 @@
     backend/.venv/bin/pip install -r backend/requirements-train.txt     # once (PyTorch etc.)
     backend/.venv/bin/python backend/training/train_emotion.py         # ~3 min on an Apple-silicon Mac
 
+Data: data/train.json (synthetic, in the repo) + data/private/*/train_labeled.jsonl (real customer messages labelled
+by label_real.py, git-ignored; rows marked uncertain are skipped).
+
 Steps: drop training messages that nearly duplicate held-out test messages → fine-tune (vocabulary
 frozen, ~21M trainable params, 6 epochs, best epoch by validation macro-F1) → tune one threshold per
-signal on validation → export int8 ONNX → score on the held-out test set → install into
+signal on validation → export int8 ONNX → score on the held-out test sets → install into
 models/emotion/e5-small-emotion only if it is at least as good as the current model (or --force).
 
 Memory: needs ~2 GB free RAM. Close heavy apps on an 8 GB machine.
@@ -31,7 +34,7 @@ sys.path.insert(0, str(BACKEND))
 sys.path.insert(0, str(BACKEND / "training"))
 sys.path.insert(0, str(BACKEND / "training" / "data"))
 from app.config import config  # noqa: E402
-from evaluate import SIGNALS, evaluate  # noqa: E402
+from evaluate import PRIVATE, SIGNALS, evaluate, real_test_set  # noqa: E402
 from test_set import TEST  # noqa: E402
 
 BASE_MODEL = "intfloat/multilingual-e5-small"
@@ -66,6 +69,10 @@ def main() -> None:
     dev = "mps" if torch.backends.mps.is_available() else "cuda" if torch.cuda.is_available() else "cpu"
 
     data = json.loads((BACKEND / "training" / "data" / "train.json").read_text())
+    real = [json.loads(line) for f in sorted(PRIVATE.glob("*/train_labeled.jsonl")) for line in f.open()]
+    data += [r for r in real if not r["uncertain"]]
+    real_test = real_test_set()
+    print(f"{len(data)} examples ({sum(not r['uncertain'] for r in real)} real); test sets: {len(TEST)} hand-written, {len(real_test)} real", flush=True)
     texts = [d["text"] for d in data]
     Y = np.array([[s in d["labels"] for s in SIGNALS] for d in data], dtype=np.float32)
     tok = AutoTokenizer.from_pretrained(args.base)
@@ -83,7 +90,7 @@ def main() -> None:
                 v = model.pooled(*encode(batch_texts[i:i + 64]))
                 out.append(torch.nn.functional.normalize(v, dim=-1).cpu().numpy())
             return np.vstack(out)
-        keep = (embed(texts) @ embed([t for t, _ in TEST]).T).max(1) < 0.92
+        keep = (embed(texts) @ embed([t for t, _ in TEST + real_test]).T).max(1) < 0.92
     texts = [t for t, k in zip(texts, keep) if k]
     Y = Y[keep]
     idx = rng.permutation(len(texts))
@@ -188,16 +195,33 @@ def main() -> None:
     print(f"held-out: exact {new['exact_match']:.0%} | macro-F1 {new['macro_f1']:.2f} | human P {new['human_precision']:.0%} "
           f"R {new['human_recall']:.0%} | ordinary {new['ordinary_left_alone']:.0%} | {new['latency_ms_p50']:.1f} ms", flush=True)
 
+    new_real = asyncio.run(evaluate(staging, real_test)) if real_test else None
+    if new_real:
+        print(f"real:      exact {new_real['exact_match']:.0%} | macro-F1 {new_real['macro_f1']:.2f} | human P {new_real['human_precision']:.0%} "
+              f"R {new_real['human_recall']:.0%} | ordinary {new_real['ordinary_left_alone']:.0%}", flush=True)
+
+    # Install only if better on average over both test sets, and still above the regression test's floor.
     out = Path(args.out)
     if (out / "config.json").exists() and not args.force:
         current = asyncio.run(evaluate(out))
-        if new["macro_f1"] < current["macro_f1"] or new["human_recall"] < current["human_recall"]:
-            print(f"NOT installed: current model is better (macro-F1 {current['macro_f1']:.2f}, human recall {current['human_recall']:.0%}). "
-                  f"Use --force to install anyway. New model left in {staging}")
+        current_real = asyncio.run(evaluate(out, real_test)) if real_test else None
+        def overall(m, mr):
+            return (m["macro_f1"] + mr["macro_f1"]) / 2 if mr else m["macro_f1"]
+        why = None
+        if overall(new, new_real) < overall(current, current_real):
+            why = f"current model scores higher (macro-F1 {overall(current, current_real):.3f} vs {overall(new, new_real):.3f})"
+        elif new["macro_f1"] < 0.75 or new["human_recall"] < 0.85:
+            why = "below the regression floor on the hand-written set (macro-F1 0.75, human recall 85%)"
+        if why:
+            print(f"NOT installed: {why}. Use --force to install anyway. New model left in {staging}")
             return
     cfg["held_out_metrics"] = {"test_messages": len(TEST), "exact_match": round(new["exact_match"], 3), "macro_f1": round(new["macro_f1"], 3),
                                "human_precision": round(new["human_precision"], 3), "human_recall": round(new["human_recall"], 3),
                                "ordinary_left_alone": round(new["ordinary_left_alone"], 3), "latency_ms": round(new["latency_ms_p50"], 1)}
+    if new_real:
+        cfg["real_test_metrics"] = {"test_messages": len(real_test), "exact_match": round(new_real["exact_match"], 3),
+                                    "macro_f1": round(new_real["macro_f1"], 3), "human_precision": round(new_real["human_precision"], 3),
+                                    "human_recall": round(new_real["human_recall"], 3), "ordinary_left_alone": round(new_real["ordinary_left_alone"], 3)}
     cfg["trained"] = f"{time.strftime('%Y-%m-%d')}, {len(texts)} examples, {EPOCHS} epochs, vocabulary frozen, int8"
     (staging / "config.json").write_text(json.dumps(cfg, indent=2))
     out.mkdir(parents=True, exist_ok=True)

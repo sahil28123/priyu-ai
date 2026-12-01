@@ -32,7 +32,8 @@ A small, fast, multi-label **emotion and intent classifier for chat messages** i
 | Size | 118 MB model + 17 MB tokenizer |
 | Speed | **~3 ms per message** on a laptop CPU (Apple M-series, onnxruntime) |
 | Output | 8 independent scores (0–1), one per signal, with a tuned threshold per signal |
-| Held-out macro-F1 | **0.79** (8 signals, 143 hand-written messages) |
+| Held-out results | macro-F1 **0.82** on 143 hand-written messages; **94%** exact match on 500 real support messages |
+| Trained on | 3,691 synthetic + 9,022 real customer-support messages |
 
 ## What it's for
 
@@ -61,39 +62,52 @@ Signals are independent, so a message can have several ("refund do jaldi, bahut 
 
 ## Results
 
-### Evaluation set
+Two test sets, neither ever used for training. Messages are scored **one at a time**, as in production. Thresholds were tuned on a validation split, never on a test set. Before training, any training message more than 0.92 cosine-similar to a test message was removed (1,998 removed).
 
-- **143 messages written by hand before any training data was generated, and never used for training.**
+### 1. Hand-written test set (143 messages)
+
+- Written by hand before any training data existed.
   - 102 carry at least one signal, 11 carry two or three, and 41 are ordinary messages.
   - The ordinary messages include deliberate traps: "I'm human too, you know", "what's the difference between a manager and a supervisor", "how do refunds usually work on airline tickets?".
-- **Language mix:** 101 English, 27 Hinglish, 15 Hindi. It's English-heavy; see the limitations below.
-- **Leakage guard:** any training message whose embedding is more than 0.92 cosine-similar to a test message was removed before training (158 removed).
-- **Scoring:** messages are scored **one at a time**, as in production. Thresholds were tuned on a validation split, never on this test set.
+- **Language mix:** 101 English, 27 Hinglish, 15 Hindi.
 
-### Overall
-
-| Metric | Value |
-|---|---|
-| Macro-F1 over 8 signals | **0.79** |
-| Exact match (every label of the message right) | 74% |
-| `human_request`: recall / precision | **95%** / 78% |
-| Ordinary messages with no false signal | 83% |
-| Median latency | 2.6 ms |
-
-### Per signal
+| Metric | v1 (synthetic only) | **v2 (this version)** |
+|---|---|---|
+| Macro-F1 over 8 signals | 0.79 | **0.82** |
+| Exact match (every label of the message right) | 74% | **78%** |
+| `human_request`: precision | 78% | **100%** |
+| `human_request`: recall | **95%** | 89% |
+| Ordinary messages with no false signal | 83% | **93%** |
+| Median latency | 2.6 ms | 2.2 ms |
 
 | Signal | Precision | Recall | F1 | Test messages |
 |---|---|---|---|---|
-| human_request | 0.78 | 0.95 | 0.86 | 19 |
-| anger | 1.00 | 0.50 | 0.67 | 14 |
-| frustration | 0.87 | 0.65 | 0.74 | 20 |
-| urgency | 1.00 | 0.75 | 0.86 | 16 |
-| escalation | 0.75 | 1.00 | 0.86 | 12 |
-| confusion | 0.57 | 0.92 | 0.71 | 13 |
-| sarcasm | 0.69 | 1.00 | 0.82 | 9 |
-| satisfaction | 0.89 | 0.73 | 0.80 | 11 |
+| human_request | 1.00 | 0.89 | 0.94 | 19 |
+| anger | 0.87 | 0.93 | 0.90 | 14 |
+| frustration | 0.74 | 0.70 | 0.72 | 20 |
+| urgency | 1.00 | 0.69 | 0.81 | 16 |
+| escalation | 0.91 | 0.83 | 0.87 | 12 |
+| confusion | 0.80 | 0.62 | 0.70 | 13 |
+| sarcasm | 1.00 | 0.67 | 0.80 | 9 |
+| satisfaction | 0.77 | 0.91 | 0.83 | 11 |
 
-### Compared with other approaches (same 143-message test set)
+### 2. Real support messages (500 messages)
+
+- **Source:** 500 real customer messages from a travel-booking support chat (WhatsApp and email), from 150 conversations. None of these conversations were used for training.
+- **Labels:** made by an LLM with the same definitions as the training data, not yet checked by a person.
+- **Mostly ordinary:** 467 of the 500 carry no signal, which is typical of real support chat.
+
+| Metric | v1 (synthetic only) | **v2 (this version)** |
+|---|---|---|
+| Exact match | 57% | **94%** |
+| Ordinary messages with no false signal | 59% | **98%** |
+| Macro-F1 (signals present in the set) | 0.25 | **0.51** |
+
+v1 had never seen real booking chat, so it flagged ordinary requests as emotional: "Bangalore to indore" came out as escalation, and "Find me a flight on 08 Dec" as urgency. v2 leaves those alone.
+
+The real set has only 33 messages that carry any signal, 2–12 per signal, so its per-signal numbers and macro-F1 are noisy. Exact match and "ordinary left alone" are the reliable figures there.
+
+### Compared with other approaches (hand-written set)
 
 | Approach | Macro-F1 | Human-request recall | Size | Speed |
 |---|---|---|---|---|
@@ -101,24 +115,37 @@ Signals are independent, so a message can have several ("refund do jaldi, bahut 
 | Frozen e5-small + logistic regression | 0.65 | 89% | 118 MB | 2 ms |
 | Frozen e5-base + logistic regression | 0.74 | 89% | 280 MB | 5 ms |
 | Frozen gte-multilingual-base + logistic regression | 0.73 | 95% | 340 MB | 5 ms |
-| **This model (fine-tuned e5-small, int8)** | **0.79** | **95%** | **118 MB** | **3 ms** |
+| v1: fine-tuned e5-small, synthetic data | 0.79 | 95% | 118 MB | 3 ms |
+| **v2: fine-tuned e5-small, synthetic + real data** | **0.82** | 89% | **118 MB** | **2 ms** |
 
-### Example mistakes (from the test set)
+### Example mistakes (hand-written set)
 
 | Message | Expected | Predicted |
 |---|---|---|
-| "tum kisi kaam ke nahi ho" | anger | human_request |
-| "who built this garbage" | anger | — |
-| "you're going in circles" | frustration | — |
-| "fatafat batao" | urgency | confusion |
-| "great, now it's even worse, thanks a lot" | sarcasm, frustration | sarcasm, satisfaction |
-| "perfect, booking confirmed" | satisfaction | sarcasm |
-| "I'm human too, you know" | — | human_request |
+| "I'd rather deal with a person than a bot" | human_request | anger |
+| "मुझे इंसान चाहिए, मशीन नहीं" | human_request | — |
+| "my train is in 20 minutes, which platform?" | urgency | — |
+| "I'm leaving a one-star review" | escalation | — |
+| "great, now it's even worse, thanks a lot" | sarcasm, frustration | satisfaction |
+| "thanks, but I still don't get step 3" | confusion | — |
+| "mujhe ek accha phone chahiye 20k ke andar" | — | frustration |
 | "explain how chargebacks work" | — | confusion |
 
 ## Training data
 
-**3,691 labelled chat messages** (3,533 after the leakage guard), generated once, offline, with Google Gemini (`gemini-3.5-flash-lite`). Gemini wrote the training examples only; the model runs fully locally. The data is in the GitHub repo: [`backend/training/data/train.json`](https://github.com/sahil28123/priyu-ai/blob/main/backend/training/data/train.json).
+**12,713 messages in total** (10,715 after the leakage guard), from two sources.
+
+### Real customer-support messages (9,022, not released)
+
+- **Source:** customer messages from a travel-booking support service (flights, refunds, check-in), October–December 2026. 99% WhatsApp, 1% email.
+- **Labels:** made offline by Google Gemini with written definitions of each signal (`backend/training/label_real.py`). The 64 rows Gemini marked as uncertain were left out.
+- **Not released:** these messages are private customer data and are not part of the repo or this model repo; only the trained weights are published.
+- **Composition:** 7,959 carry no signal (88%, as in real chat), so most of what they teach is *what is not an emotion* in everyday booking chat (routes, dates, prices, passenger details, yes/no).
+  - Signals: frustration 330, urgency 195, human_request 152, anger 140, escalation 136, satisfaction 127, confusion 84, sarcasm 9.
+
+### Synthetic messages (3,691, in the repo)
+
+Generated once, offline, with Google Gemini (`gemini-3.5-flash-lite`). They are in the GitHub repo: [`backend/training/data/train.json`](https://github.com/sahil28123/priyu-ai/blob/main/backend/training/data/train.json). Gemini only wrote and labelled training data; the model runs fully locally.
 
 | Label | Examples |
 |---|---|
@@ -154,8 +181,8 @@ Signals are independent, so a message can have several ("refund do jaldi, bahut 
 | Optimiser | AdamW (weight decay 0.01), one-cycle LR: 4e-5 encoder, 1e-3 head |
 | Schedule | 6 epochs, batch 32, best epoch by validation macro-F1 (10% split) |
 | Thresholds | one per signal, chosen on validation (accuracy + ½·F1) |
-| Hardware / time | MacBook Air (Apple silicon, MPS), about 3 minutes |
-| Validation macro-F1 | 0.83 (versus 0.79 on the hand-written test set) |
+| Hardware / time | MacBook Air (Apple silicon, MPS), about 10 minutes |
+| Validation macro-F1 | 0.78 (validation is now mostly real messages, which are harder) |
 
 **Quantization:** dynamic int8 (118 MB, 3 ms) was compared with weight-only int8 (409 MB, 15 ms). Their accuracy was similar, so dynamic int8 was chosen.
 
@@ -196,11 +223,11 @@ Download with `huggingface_hub` (`hf download sahil281203/priyu-emotion-e5-small
 **Not intended for:** clinical, mental-health or safety-critical judgements; decisions about people (hiring, credit, moderation bans); automatic actions without confirmation. In particular, treat `human_request` as a prompt to confirm with the user.
 
 **Known limitations:**
-- **Synthetic training data.** It was written by an LLM, which is cleaner and more explicit than real chat. The model partly learns that style: validation macro-F1 is 0.83 against 0.79 on human-written messages. Real, corrected user messages are the best next step.
-- **Anger recall is low (0.50).** Insults without explicit hostility ("who built this garbage") are often missed, though when it does flag anger it is reliable (precision 1.00).
-- **Confusion over-fires** on neutral "how does X work / explain Y" questions.
-- **Sarcasm and satisfaction can swap** on short positive-sounding messages ("perfect, booking confirmed").
-- **Very short Hinglish** remains harder ("fatafat batao" → confusion instead of urgency).
+- **One domain of real data.** The real messages all come from travel-booking support. Other domains (shopping, banking) are covered only by the synthetic data.
+- **LLM labels.** Both the synthetic data and the real messages were labelled by an LLM; neither has been fully checked by a person yet.
+- **Human requests: recall 89%.** It misses some indirect requests ("I'd rather deal with a person than a bot", "मुझे इंसान चाहिए, मशीन नहीं"), but when it flags one it is right (precision 100%).
+- **Urgency and confusion are conservative.** It misses time pressure stated as facts ("my train is in 20 minutes") and quiet confusion ("thanks, but I still don't get step 3").
+- **Sarcasm can read as satisfaction** on positive-sounding messages ("great, now it's even worse, thanks a lot"). Sarcasm is rare in real support chat (9 examples).
 - **The test set is English-heavy** (101 of 143), so the Hindi and Hinglish numbers rest on fewer examples.
 - Each message is scored in isolation. Conversation context (repeated questions, failed actions) is handled by the agent, not the model.
 
@@ -209,8 +236,9 @@ Download with `huggingface_hub` (`hf download sahil281203/priyu-emotion-e5-small
 ```bash
 git clone https://github.com/sahil28123/priyu-ai && cd priyu-ai
 npm run setup && npm run setup:train   # app + PyTorch for training
-npm run emotion:data                   # optional: generate more examples (needs GEMINI_API_KEY)
-npm run emotion:train                  # ~3 min; installs only if it beats the current model
+npm run emotion:data                   # optional: generate more synthetic examples (needs GEMINI_API_KEY)
+npm run emotion:label                  # optional: label your own messages in backend/training/data/private/
+npm run emotion:train                  # ~3-10 min; installs only if it beats the current model
 npm run emotion:eval                   # score on the held-out test set
 ```
 
@@ -218,4 +246,5 @@ npm run emotion:eval                   # score on the held-out test set
 
 - MIT, like the base model [intfloat/multilingual-e5-small](https://huggingface.co/intfloat/multilingual-e5-small).
 - Training examples were generated with Google Gemini.
+- Real messages: customer-support conversations, used with the operator's permission and not redistributed.
 - Built for [priyu-ai](https://github.com/sahil28123/priyu-ai).

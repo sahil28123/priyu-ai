@@ -14,3 +14,6 @@ __pycache__/
 # Models are downloaded by `npm run model:download` (sentiment from Horizon-Labs, emotion from
 # huggingface.co/sahil281203/priyu-emotion-e5-small), never committed.
 models/emotion/
+
+# Real customer data: never commit
+backend/training/data/private/

@@ -1,12 +1,17 @@
-"""Score an emotion model on the held-out test set (training/data/test_set.py).
+"""Score an emotion model on the held-out test sets.
 
     backend/.venv/bin/python backend/training/evaluate.py [model_dir]
 
+Two test sets, never trained on:
+- hand-written: training/data/test_set.py (143 messages, in the repo)
+- real: data/private/*/test_labeled.jsonl (real customer messages, git-ignored; only on machines that have them)
+
 Prints exact match, macro-F1, per-signal F1, human-request precision/recall and latency.
-Also used by tests/test_emotion_model.py as a regression guard.
+Also used by tests/test_emotion_model.py as a regression guard (hand-written set).
 """
 
 import asyncio
+import json
 import sys
 import time
 from pathlib import Path
@@ -22,11 +27,20 @@ from app.sentiment.emotion import EmotionClassifier  # noqa: E402
 from test_set import TEST  # noqa: E402
 
 SIGNALS = ["human_request", "anger", "frustration", "urgency", "escalation", "confusion", "sarcasm", "satisfaction"]
+PRIVATE = BACKEND / "training" / "data" / "private"
+
+
+def real_test_set() -> list[tuple[str, set[str]]]:
+    """Real labelled customer messages held out for testing (empty if this machine has none)."""
+    rows = [json.loads(line) for f in sorted(PRIVATE.glob("*/test_labeled.jsonl")) for line in f.open()]
+    return [(r["text"], set(r["labels"])) for r in rows]
 
 
 def metrics(y_true: np.ndarray, y_pred: np.ndarray) -> dict:
     f1 = {}
     for j, s in enumerate(SIGNALS):
+        if not y_true[:, j].any():  # absent from this test set: false alarms still count in exact match / ordinary
+            continue
         tp = int(((y_pred[:, j] == 1) & (y_true[:, j] == 1)).sum())
         p = tp / max(1, int(y_pred[:, j].sum()))
         r = tp / max(1, int(y_true[:, j].sum()))
@@ -44,14 +58,14 @@ def metrics(y_true: np.ndarray, y_pred: np.ndarray) -> dict:
     }
 
 
-async def evaluate(model_dir: Path) -> dict:
+async def evaluate(model_dir: Path, cases: list[tuple[str, set[str]]] = TEST) -> dict:
     clf = EmotionClassifier(model_dir, timeout_s=30)
     clf.warmup()
     if not clf.status["ready"]:
         raise RuntimeError(f"emotion model not available: {clf.status['error']}")
-    y_true = np.array([[s in labels for s in SIGNALS] for _, labels in TEST], dtype=int)
+    y_true = np.array([[s in labels for s in SIGNALS] for _, labels in cases], dtype=int)
     rows, latencies = [], []
-    for text, _ in TEST:
+    for text, _ in cases:
         r = await clf.classify(text)
         rows.append([s in r["detected"] for s in SIGNALS])
         latencies.append(r["latencyMs"])
@@ -62,9 +76,12 @@ async def evaluate(model_dir: Path) -> dict:
 
 if __name__ == "__main__":
     model_dir = Path(sys.argv[1]) if len(sys.argv) > 1 else config.emotion_model_dir
-    t0 = time.perf_counter()
-    m = asyncio.run(evaluate(model_dir))
-    print(f"{len(TEST)} held-out messages ({time.perf_counter() - t0:.1f}s)")
-    print(f"exact match {m['exact_match']:.0%} | macro-F1 {m['macro_f1']:.2f} | human P {m['human_precision']:.0%} R {m['human_recall']:.0%} "
-          f"| ordinary left alone {m['ordinary_left_alone']:.0%} | {m['latency_ms_p50']:.1f} ms/msg")
-    print("per-signal F1: " + ", ".join(f"{s} {v:.2f}" for s, v in m["per_signal_f1"].items()))
+    for name, cases in (("hand-written", TEST), ("real", real_test_set())):
+        if not cases:
+            continue
+        t0 = time.perf_counter()
+        m = asyncio.run(evaluate(model_dir, cases))
+        print(f"{name}: {len(cases)} held-out messages ({time.perf_counter() - t0:.1f}s)")
+        print(f"  exact match {m['exact_match']:.0%} | macro-F1 {m['macro_f1']:.2f} | human P {m['human_precision']:.0%} R {m['human_recall']:.0%} "
+              f"| ordinary left alone {m['ordinary_left_alone']:.0%} | {m['latency_ms_p50']:.1f} ms/msg")
+        print("  per-signal F1: " + ", ".join(f"{s} {v:.2f}" for s, v in m["per_signal_f1"].items()))

@@ -21,6 +21,7 @@
     "emotion:eval": "backend/.venv/bin/python backend/training/evaluate.py",
     "emotion:train": "backend/.venv/bin/python backend/training/train_emotion.py",
     "emotion:data": "backend/.venv/bin/python backend/training/generate_data.py",
+    "emotion:label": "backend/.venv/bin/python backend/training/label_real.py",
     "setup:train": "backend/.venv/bin/pip install -r backend/requirements-train.txt",
     "emotion:publish": "backend/.venv/bin/python backend/training/publish_model.py"
   },

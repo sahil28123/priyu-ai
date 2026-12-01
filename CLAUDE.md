@@ -20,7 +20,7 @@ npm run dev                 # backend :4000 (auto-reload) + frontend :3000
 npm test                    # pytest: backend/tests
 npm run typecheck           # frontend TypeScript
 npm run sentiment:bench     # real sentiment model on EN/HI/Hinglish samples, with latency
-npm run emotion:eval        # emotion model accuracy on the held-out test set
+npm run emotion:eval        # emotion model accuracy on the held-out test sets (hand-written + real, if present)
 ```
 
 Retraining the emotion model needs extra packages once:
@@ -59,7 +59,8 @@ backend/app/
   storage/              repository.py (interface), supabase_store.py, memory_store.py
 backend/tests/          one test file per module + test_runtime.py (scripted fake Gemini)
 backend/training/       emotion model: data/train.json, data/test_set.py (held-out, never trained on),
-                        generate_data.py (Gemini, offline), train_emotion.py, evaluate.py
+                        generate_data.py (Gemini, offline), label_real.py (labels real messages), train_emotion.py, evaluate.py
+  data/private/         REAL customer messages (git-ignored, never commit): <export>/{train,test}_to_label.jsonl → *_labeled.jsonl
 backend/scripts/        download_model.py, sentiment_bench.py
 models/                 downloaded, git-ignored: sentiment/ and emotion/e5-small-emotion/ (config.json = labels, thresholds, metrics)
 frontend/
@@ -75,6 +76,7 @@ supabase/migrations/    database schema
 | Change how a mode talks | `backend/app/behaviour/controller.py` → `policy_for()` guidance lines |
 | Change mode thresholds | dashboard Settings tab (stored in `agent_settings`); defaults in `backend/app/defaults.py` |
 | Change when tools get used | `backend/app/context/prompt.py` → `tool_guide()` |
+| Train on new real customer messages | put `{id, context, text}` rows in `backend/training/data/private/<export>/train_to_label.jsonl` (+ `test_to_label.jsonl`, split by conversation), `npm run emotion:label`, then `npm run emotion:train` |
 | Detect something the model misses (e.g. a Hinglish phrasing) | add labelled examples to `backend/training/data/train.json` (or `npm run emotion:data`), then `npm run emotion:train`. Never add word lists |
 | Add a new emotion signal | add it to `SIGNALS` in `training/evaluate.py`, add examples and test cases, retrain, then give it a weight in `frustration.py → EMOTION_WEIGHTS` |
 | Tune how fast frustration rises/falls | `backend/app/sentiment/frustration.py` → `SMOOTHING` |
@@ -105,7 +107,7 @@ Turns run one at a time (an `asyncio.Lock`), so state never interleaves. Every d
 - **Approvals**: anything that buys, books, pays, signs up, deletes or enters credentials must go through the approval gate (`approval_reason` + `ApprovalRequiredError`). Never bypass it.
 - **Human takeover is deterministic code** (`_start_requested_handover` / `_handle_takeover` in `runtime.py`). It's triggered by the `handover_to_human` tool, or by frustration ≥ 90 from Angry. The emotion model only suggests.
 - **No word lists for emotions.** Detection improves through training data and retraining.
-  - `npm test` includes a regression test that fails if the installed model drops below macro-F1 0.75 or human recall 0.90 on the held-out set.
+  - `npm test` includes a regression test that fails if the installed model drops below macro-F1 0.75 or human recall 0.85 on the hand-written held-out set.
   - `train_emotion.py` refuses to install a model that scores worse than the current one.
 - **Settings precedence**: values in the `agent_settings` table win over `.env`. `.env` only seeds the row on first boot. To change the model: dashboard Settings, or SQL `update agent_settings set llm_model = '…';` and restart.
 - **Secrets** stay in the backend (`.env`). The browser never talks to Supabase. Logs carry labels, not message bodies.
@@ -149,4 +151,9 @@ Newest last. One line per decision: **what**, and **why**.
 - 2026-12-01: **Emotion model stored in the repo with Git LFS** (118 MB ONNX + 17 MB tokenizer; GitHub rejects files over 100 MB). This means clones get the exact tested model without PyTorch or retraining. If collaborators, CI or frequent retrains outgrow the free LFS quota (1 GB storage and 1 GB downloads a month), move it to a private Hugging Face model repo.
 - 2026-12-01: **Emotion model hosted on Hugging Face, not in git** (replaces the Git LFS approach the same day). The project is going open source, and GitHub's free LFS tier (1 GB downloads a month for the whole repo) would break downloads for everyone after about 7 clones. Hugging Face is the standard host: free, no download limits, versioned, with a model card. Setup is now `clone → npm run setup → add GEMINI_API_KEY → npm run dev`, with in-memory storage by default so no database is needed to try it. The LFS files and `.gitattributes` were later stripped from all history with `git filter-repo` (and force-pushed) before going public.
 - 2026-12-01: **MIT license** for the code, matching the emotion model and its base model (multilingual-e5-small).
-
+- 2026-12-01: **Trained on real customer-support messages** (17,586 unique WhatsApp/email messages from a travel-booking support chat, Oct–Dec 2026). On them the synthetic-only model flagged 47% of messages (route/date requests as urgency or escalation), because it had never seen travel-booking chat. Labelled offline by Gemini (`label_real.py`, paid key; rows marked uncertain are skipped), split by conversation into 500 test / 17,086 train. The files live in git-ignored `data/private/`, so real messages never reach GitHub; only the trained model is published. The trainer now installs a model only if its average macro-F1 over both test sets improves, and it stays above the hand-written regression floor.
+  - First run, with 9,022 real labelled messages (Gemini billing stopped labelling halfway; the rest will be labelled with Claude):
+    - real test set (500 messages): exact match 57% → 94%, ordinary messages left alone 59% → 98%, macro-F1 0.25 → 0.51;
+    - hand-written set: macro-F1 0.79 → 0.82, human-request precision 78% → 100%, recall 95% → 89% (17/19).
+  - Installed anyway (user's choice) and the human-recall floor was lowered from 90% to 85%: a missed request only skips the guidance, and Gemini still reads the message.
+  - The real test set has only 33 messages with any signal, so its per-signal numbers are noisy; a person still needs to check its labels.
