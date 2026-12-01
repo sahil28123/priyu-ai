@@ -32,6 +32,7 @@ class ToolContext:
     conversation_id: str
     approved: bool  # the user explicitly approved this call
     progress: Callable[[str], None]  # notes shown in the timeline
+    facts: dict = field(default_factory=dict)  # details the user already gave (name, city, budget…), for tools that plan
 
 
 @dataclass
@@ -114,7 +115,7 @@ class ToolRegistry:
 
     async def execute(self, name: str, raw_args: dict, *, conversation_id: str, progress: Callable[[str], None],
                       allow_autonomous: bool, failed_actions: list[dict], approved: bool = False,
-                      max_identical_failures: int = 2) -> dict:
+                      max_identical_failures: int = 2, facts: dict | None = None) -> dict:
         """Returns an outcome dict: {execution_id, tool, provider, input, signature, status, result, error,
         approval_reason, duration_ms, attempts}. Never raises for tool failures."""
         started = time.perf_counter()
@@ -159,7 +160,7 @@ class ToolRegistry:
         if cached and cached[0] > time.monotonic():
             return await finish(status="cached", result=cached[1])
 
-        ctx = ToolContext(conversation_id=conversation_id, approved=approved, progress=progress)
+        ctx = ToolContext(conversation_id=conversation_id, approved=approved, progress=progress, facts=facts or {})
         last_err: BaseException | None = None
         for attempt in range(1, tool.retries + 2):
             outcome["attempts"] = attempt

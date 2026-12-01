@@ -55,8 +55,9 @@ backend/app/
   memory/memory.py      after-reply fact extraction, rolling summary, handover note
   llm/gemini.py         Gemini streaming, retries, timeouts, model fallback + cooldown
   tools/registry.py     validation, approval gate, retries, timeouts, cache, repeated-failure block
-  tools/firecrawl.py    web_search, scrape_url(s), crawl_site, extract_structured
-  tools/hyperbrowser.py browser_open/snapshot/click/type/screenshot/close, browser_task
+  tools/firecrawl.py    web_search, scrape_url(s), map_site, crawl_site, extract_structured
+  tools/hyperbrowser.py browser_open/snapshot/click/type/screenshot/close, browser_task (planned by Gemini, live steps)
+  tools/task_brief.py   Gemini turns a request into a precise brief for the browser agent
   storage/              repository.py (interface), supabase_store.py, memory_store.py
 backend/tests/          one test file per module + test_runtime.py (scripted fake Gemini)
 backend/training/       emotion model: data/train.json, data/test_set.py (held-out, never trained on),
@@ -78,6 +79,8 @@ supabase/migrations/    database schema
 | Change how a mode talks | `backend/app/behaviour/controller.py` → `policy_for()` guidance lines |
 | Change mode thresholds | dashboard Settings tab (stored in `agent_settings`); defaults in `backend/app/defaults.py` |
 | Change when tools get used | `backend/app/context/prompt.py` → `tool_guide()` |
+| Change how browser jobs are planned | `backend/app/tools/task_brief.py` → `SYSTEM` (what the brief contains) and `BASE_RULES` (rules every browser job follows) |
+| Change the browser agent's model | `HYPERBROWSER_AGENT_LLM` in `.env` (must be a model Hyperbrowser's browser-use supports) |
 | Train on new real customer messages | put `{id, context, text}` rows in `backend/training/data/private/<export>/train_to_label.jsonl` (+ `test_to_label.jsonl`, split by conversation), `npm run emotion:label`, then `npm run emotion:train` |
 | Detect something the model misses (e.g. a Hinglish phrasing) | add labelled examples to `backend/training/data/train.json` (or `npm run emotion:data`), then `npm run emotion:train`. Never add word lists |
 | Add a new emotion signal | add it to `SIGNALS` in `training/evaluate.py`, add examples and test cases, retrain, then give it a weight in `frustration.py → EMOTION_WEIGHTS` |
@@ -120,6 +123,7 @@ Turns run one at a time (an `asyncio.Lock`), so state never interleaves. Every d
 - The Gemini SDK retries internally with long backoff, which looks like a hang; we set `HttpRetryOptions(attempts=1)` and do our own retries and fallback in `llm/gemini.py`.
 - **Score the emotion model one message at a time**, as the app does. Dynamic int8 quantization scales activations per call, so batched scoring gives slightly different, optimistic numbers. `evaluate.py` already does this.
 - **Training on an 8 GB Mac:** PyTorch needs about 2 GB of free RAM. If the job sits at 0% CPU in state "U", it's starved for memory; close apps and rerun. A bigger model (e5-base) didn't fit and was dropped.
+- **Hyperbrowser free plan rejects `solve_captchas`** (402 Payment Required), so it's off unless `HYPERBROWSER_SOLVE_CAPTCHAS=true`.
 - Gemini's JSON-schema support is safest without `$ref`: build schemas with `llm/schema.py → json_schema()`, which inlines them.
 - Postgres `numeric` columns come back from PostgREST as strings: `storage/supabase_store.py` converts the score columns to floats.
 - The project path contains a space: in the frontend use `fileURLToPath`, never `new URL(...).pathname`.
@@ -168,4 +172,9 @@ Newest last. One line per decision: **what**, and **why**.
   - real + synthetic: real macro-F1 0.59, human recall 75%;
   - **+ GoEmotions: real macro-F1 0.62, human recall 100%, exact 95%; Hindi anger recall 35% (14% without)**, so GoEmotions stays in and the trainer uses it by default.
   - Hand-written set: macro-F1 0.79, human precision/recall 95%/95%.
+- 2026-12-02: **Browser jobs: Gemini plans, Hyperbrowser acts** (user's request). The chat model passes the user's request in plain words to `browser_task`; Gemini rewrites it into a brief (goal, start page, concrete steps with every value, rules, return format) using the facts the user already gave; Hyperbrowser's browser-use agent runs it on `gemini-3.8-flash`.
+  - The run reuses the conversation's open browser session and keeps it open, so follow-ups continue on the same page. Its steps and live-view URL stream to the timeline.
+  - If the planner fails, the plain request runs. The planner also flags irreversible actions in any language, which go through the approval gate.
+  - Firecrawl got `map_site` to find the exact page on a known site. `tool_guide()` now separates questions (research) from jobs (browser) and asks the model to check results before answering.
+  - Tested live: the planner on a flight search; `browser_task` on a Hacker News task (4 steps, about 100 s); `map_site` on an airline site.
 

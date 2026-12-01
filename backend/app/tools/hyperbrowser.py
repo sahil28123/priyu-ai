@@ -2,7 +2,9 @@
 
 Fine-grained actions (open / click / type / screenshot) run over Playwright CDP on a Hyperbrowser
 session that stays open per conversation (closed after 5 idle minutes). `browser_task` hands a whole
-multi-step job to Hyperbrowser's browser-use agent.
+multi-step job to Hyperbrowser's browser-use agent: Gemini first rewrites the request into a precise brief
+(tools/task_brief.py), the agent runs it (on Gemini by default) in the conversation's browser session, and
+its steps stream to the timeline.
 
 Safety: purchases, bookings, payments, sign-ups, deletions and credential/payment fields need explicit
 approval. Both the label the model passes and the real element text are checked.
@@ -11,6 +13,7 @@ approval. Both the label the model passes and the real element text are checked.
 import asyncio
 import re
 import time
+from collections.abc import Awaitable, Callable
 from dataclasses import dataclass
 from pathlib import Path
 
@@ -21,6 +24,7 @@ from pydantic import BaseModel, Field, HttpUrl
 
 from ..text import new_id, truncate
 from .registry import AgentTool, ApprovalRequiredError, ToolContext, ToolError, ToolResult
+from .task_brief import Brief, render_brief
 
 SENSITIVE_ACTION = re.compile(
     r"\b(?:buy|purchase|pay(?:ment)?|checkout|check out|place (?:the |my )?order|order now|book now|reserve now|"
@@ -69,8 +73,8 @@ class BrowserSession:
 
 
 class HyperbrowserSessions:
-    def __init__(self, client: AsyncHyperbrowser, idle_s: float = 300):
-        self.client, self.idle_s = client, idle_s
+    def __init__(self, client: AsyncHyperbrowser, session_options: dict, idle_s: float = 300):
+        self.client, self.session_options, self.idle_s = client, session_options, idle_s
         self.sessions: dict[str, BrowserSession] = {}
         self._playwright = None
         self._sweeper: asyncio.Task | None = None
@@ -84,7 +88,7 @@ class HyperbrowserSessions:
             s.last_used = time.monotonic()
             return s
         ctx.progress("Starting Hyperbrowser session")
-        detail = await self.client.sessions.create(CreateSessionParams(timeout_minutes=15, adblock=True, solve_captchas=True))
+        detail = await self.client.sessions.create(CreateSessionParams(timeout_minutes=15, **self.session_options))
         try:
             if self._playwright is None:
                 self._playwright = await async_playwright().start()
@@ -154,9 +158,10 @@ class ScreenshotParams(BaseModel):
 
 
 class TaskParams(BaseModel):
-    task: str = Field(min_length=10, description="Complete instructions including what to return")
-    start_url: HttpUrl | None = None
-    max_steps: int = Field(20, ge=3, le=40)
+    task: str = Field(min_length=10, description="What the user wants done, in plain words, with every detail they gave "
+                                                  "(dates, places, budget, people, preferences) and what to report back")
+    start_url: HttpUrl | None = Field(None, description="Only if the user named a site or you already know the right page")
+    max_steps: int = Field(25, ge=3, le=50)
 
 
 def _wrap(err: Exception) -> Exception:
@@ -167,9 +172,21 @@ def _wrap(err: Exception) -> Exception:
     return ToolError(f"Hyperbrowser: {err}", transient=transient)
 
 
-def create_hyperbrowser_tools(api_key: str, screenshot_dir: Path, screenshot_url_prefix: str, task_timeout_s: float = 180):
+def _step_goal(step) -> str:
+    """The agent's stated next goal for a step (field names differ between browser-use versions)."""
+    out = getattr(step, "model_output", None)
+    brain = getattr(out, "current_state", None) or out
+    return (getattr(brain, "next_goal", None) or "").strip()
+
+
+Planner = Callable[[str, str | None, dict], Awaitable[Brief | None]]
+
+
+def create_hyperbrowser_tools(api_key: str, screenshot_dir: Path, screenshot_url_prefix: str, task_timeout_s: float = 300,
+                              planner: Planner | None = None, agent_llm: str | None = None, solve_captchas: bool = False):
     client = AsyncHyperbrowser(api_key=api_key)
-    sessions = HyperbrowserSessions(client)
+    session_options = {"adblock": True, **({"solve_captchas": True} if solve_captchas else {})}
+    sessions = HyperbrowserSessions(client, session_options)
     screenshot_dir.mkdir(parents=True, exist_ok=True)
 
     def session_data(s: BrowserSession) -> dict:
@@ -260,24 +277,55 @@ def create_hyperbrowser_tools(api_key: str, screenshot_dir: Path, screenshot_url
         return ToolResult("Browser session closed." if await sessions.close(ctx.conversation_id) else "No browser session was open.")
 
     async def browser_task(p: TaskParams, ctx: ToolContext) -> ToolResult:
-        ctx.progress("Browser agent started")
-        guard = "" if ctx.approved else (
-            "\nSafety: Do NOT complete any purchase, booking, payment, sign-up, or deletion, and do not enter credentials. "
-            "Stop before such steps and report what you found."
+        start_url = str(p.start_url) if p.start_url else None
+        brief = None
+        if planner:
+            ctx.progress("Gemini is writing a step-by-step brief for the browser agent")
+            brief = await planner(p.task, start_url, ctx.facts)
+            # The planner reads intent in any language, so it also catches "ticket book kar do" that the regex gate misses.
+            if brief and brief.needs_irreversible_action and not ctx.approved:
+                raise ApprovalRequiredError(f"This task may buy, book, pay or submit something: {brief.goal}")
+            ctx.progress(f"Plan: {brief.goal} ({len(brief.steps)} steps)" if brief else "Planner unavailable; using the request as written")
+        task = render_brief(brief, p.task, start_url, ctx.approved)
+
+        # Reuse this conversation's browser (so follow-ups continue on the same page) and keep it open afterwards.
+        open_session = sessions.get(ctx.conversation_id)
+        params = StartBrowserUseTaskParams(
+            task=task, max_steps=p.max_steps, max_failures=3, use_vision=True, llm=agent_llm,
+            **({"session_id": open_session.id, "keep_browser_open": True} if open_session else
+               {"session_options": CreateSessionParams(timeout_minutes=10, **session_options)}),
         )
-        task = (f"Start at {p.start_url}.\n" if p.start_url else "") + p.task + guard
+        job = None
         try:
-            res = await client.agents.browser_use.start_and_wait(StartBrowserUseTaskParams(
-                task=task, max_steps=p.max_steps,
-                session_options=CreateSessionParams(adblock=True, solve_captchas=True, timeout_minutes=10),
-            ))
+            job = await client.agents.browser_use.start(params)
+            if job.live_url:
+                ctx.progress(f"Browser agent running, watch live: {job.live_url}")
+            seen = 0
+            while True:
+                await asyncio.sleep(3)
+                res = await client.agents.browser_use.get(job.job_id)
+                steps = (res.data.steps if res.data else None) or []
+                for i, step in enumerate(steps[seen:], seen + 1):
+                    goal = _step_goal(step)
+                    if goal:
+                        ctx.progress(f"Step {i}: {truncate(goal, 140)}")
+                seen = len(steps)
+                if res.status in ("completed", "failed", "stopped"):
+                    break
+        except asyncio.CancelledError:  # timed out or the turn was cancelled: don't leave the agent running
+            if job:
+                try:
+                    await client.agents.browser_use.stop(job.job_id)
+                except Exception:
+                    pass
+            raise
         except Exception as err:
             raise _wrap(err) from err
         if res.status != "completed":
-            raise ToolError(f"Browser agent {res.status}: {res.error or 'no result'}")
-        steps = len(res.data.steps) if res.data and res.data.steps else 0
+            raise ToolError(f"Browser agent {res.status} after {seen} steps: {res.error or 'no result'}")
         final = (res.data and res.data.final_result) or "The browser agent finished without a final result."
-        return ToolResult(final, {"job_id": res.job_id, "status": res.status, "steps": steps, "live_url": res.live_url})
+        return ToolResult(final, {"job_id": job.job_id, "status": res.status, "steps": seen, "live_url": job.live_url,
+                                  "brief": brief.model_dump() if brief else None, "agent_llm": agent_llm})
 
     def click_reason(p: ClickParams) -> str | None:
         return f"Clicking “{p.label}” may purchase, submit or delete something." if SENSITIVE_ACTION.search(p.label) else None
@@ -303,9 +351,11 @@ def create_hyperbrowser_tools(api_key: str, screenshot_dir: Path, screenshot_url
         AgentTool("browser_screenshot", "Capture a screenshot of the current browser page so the user can see it. Returns an image URL to include in your reply.",
                   "hyperbrowser", ScreenshotParams, browser_screenshot, timeout_s=30),
         AgentTool("browser_close", "Close the browser session when browsing is finished.", "hyperbrowser", EmptyParams, browser_close, timeout_s=20),
-        AgentTool("browser_task", "Delegate a self-contained multi-step browsing job to an autonomous browser agent (e.g. \"on booking.com find "
-                  "3 hotels in Ubud under ₹5000/night for 12-14 Jan and report name, price, rating, link\"). Slower (1-3 min) but handles "
-                  "complex sites. Must not purchase, book, pay or submit personal data unless the user approved.",
+        AgentTool("browser_task", "Do a multi-step job on real websites with an autonomous browser agent (searching with filters, "
+                  "comparing options across pages, filling forms up to the final step). Pass the user's request in plain words with every "
+                  "detail they gave; a planner turns it into precise browser steps. Takes 1-4 minutes. E.g. \"find 3 hotels in Ubud under "
+                  "₹5000/night for 12-14 Jan 2027, report name, price, rating, link\". Must not purchase, book, pay or submit personal data "
+                  "unless the user approved.",
                   "hyperbrowser", TaskParams, browser_task, timeout_s=task_timeout_s, approval_reason=task_reason),
     ]
     return tools, sessions

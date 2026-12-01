@@ -23,16 +23,28 @@ STYLE_TEXT = {
 
 def tool_guide(tool_names: list[str]) -> str:
     lines: list[str] = []
+    if "web_search" in tool_names or "browser_task" in tool_names:
+        lines.append(
+            "- Decide first: is this a question (answer it: research) or a job to do on a website (act: browser)? For a request with "
+            "several parts, plan the parts, research what you need, then act."
+        )
     if "web_search" in tool_names:
         lines.append(
-            "- Research (Firecrawl): web_search for anything current or factual you are not certain of; scrape_url / scrape_urls when you "
-            "know the page; crawl_site only when several pages of one site are needed; extract_structured for tabular data."
+            "- Research (Firecrawl): web_search for anything current or factual you are not certain of, then read the 1-3 best sources "
+            "(read_pages, or scrape_url / scrape_urls). On a known site, map_site finds the exact page; extract_structured turns a page "
+            "into a list or table; crawl_site only when several pages of one site are needed."
         )
-    if "browser_open" in tool_names:
+    if "browser_task" in tool_names:
         lines.append(
-            "- Browser (Hyperbrowser): use when a site must be interacted with (search forms, filters, dates, pagination). browser_open → "
-            "read the element list → browser_type / browser_click by [ref]. browser_task delegates a whole multi-step job to an autonomous "
-            "browser agent. Take a browser_screenshot when seeing the page helps the user. Close the session when done."
+            "- Jobs on websites (Hyperbrowser): for anything that needs searching with filters, dates or forms, comparing options across "
+            "pages, or going through a site's flow, call browser_task with the user's request in plain words plus every detail they gave "
+            "(dates with year, places, budget, people, preferences) and what to report back. A planner turns it into precise browser steps. "
+            "Tell the user in one line that you've started it, since it takes 1-4 minutes."
+        )
+        lines.append(
+            "- Small steps on the page that is already open (click the 2nd result, type a new date, show it): browser_snapshot, then "
+            "browser_click / browser_type by [ref]. browser_open for a single page you need to see. Take a browser_screenshot when "
+            "seeing the page helps the user. Close the session when the job is done."
         )
         lines.append(
             "- Purchases, bookings, payments, sign-ups, deletions and credential entry need explicit user approval. If a tool returns "
@@ -54,7 +66,9 @@ def tool_guide(tool_names: list[str]) -> str:
             "If questions are not allowed, try a clearly different approach based on what they already told you, and say in one line what you changed.",
             "- Prefer reading (Firecrawl) over browsing (Hyperbrowser) when reading is enough: it is faster and cheaper.",
             "- Do not call the same tool with the same arguments twice in a turn. If a tool fails, do not retry it blindly: change the approach or explain briefly.",
-            "- Cite web sources as markdown links next to the claims they support.",
+            "- Check the result before answering: if it is incomplete or doesn't match what was asked (wrong dates, over budget), do one "
+            "targeted follow-up or say exactly what is missing. Never present guesses as found data.",
+            "- Present options as a short table or list (name, price, key detail, link). Cite web sources as markdown links next to the claims they support.",
         ]
     )
 

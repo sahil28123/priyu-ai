@@ -34,6 +34,12 @@ class CrawlParams(BaseModel):
     focus: str | None = Field(None, description="Natural-language hint for which pages matter")
 
 
+class MapParams(BaseModel):
+    url: HttpUrl = Field(description="The site's home page or a section of it")
+    search: str | None = Field(None, description="What page you are looking for, e.g. \"refund policy\" or \"baggage allowance\"")
+    limit: int = Field(20, ge=1, le=50)
+
+
 class ExtractParams(BaseModel):
     url: HttpUrl
     instruction: str = Field(min_length=5, description="What to extract, including the fields you want")
@@ -127,6 +133,20 @@ def create_firecrawl_tools(api_key: str, api_url: str | None = None, timeout_s: 
         return ToolResult(content=_pages(docs, TOTAL_CHARS // max(1, len(docs))), sources=[u for u in map(_url, docs) if u],
                           data={"url": url, "status": job.status, "pages": len(docs), "credits": job.credits_used})
 
+    async def map_site(p: MapParams, ctx: ToolContext) -> ToolResult:
+        url = str(p.url)
+        ctx.progress(f"Listing pages on {url}" + (f" about “{p.search}”" if p.search else ""))
+        try:
+            res = await client.map(url, search=p.search, limit=p.limit)
+        except Exception as err:
+            raise _wrap(err) from err
+        links = [(getattr(l, "url", None) or str(l), getattr(l, "title", None) or "") for l in (res.links or [])]
+        if not links:
+            return ToolResult(f"No pages found on {url}" + (f" for “{p.search}”." if p.search else "."), {"url": url, "links": []})
+        lines = "\n".join(f"- {title or '(untitled)'}: {link}" for link, title in links)
+        return ToolResult(f"Pages on {url}, most relevant first:\n{lines}\n\nScrape the right one with scrape_url.",
+                          {"url": url, "search": p.search, "links": [link for link, _ in links]})
+
     async def extract_structured(p: ExtractParams, ctx: ToolContext) -> ToolResult:
         url = str(p.url)
         ctx.progress(f"Extracting structured data from {url}")
@@ -148,6 +168,9 @@ def create_firecrawl_tools(api_key: str, api_url: str | None = None, timeout_s: 
         AgentTool("crawl_site", "Crawl a website starting at a URL and return content from up to `limit` pages. Slower and costlier than "
                   "scrape; use only when several pages of one site are needed.",
                   "firecrawl", CrawlParams, crawl_site, timeout_s=max(timeout_s, 120), cache_ttl_s=CACHE_TTL_S),
+        AgentTool("map_site", "List the pages of a website, ranked by a search phrase. Use to find the exact page on a known site "
+                  "(e.g. an airline's baggage rules) before scraping it, instead of crawling or guessing URLs. Fast and cheap.",
+                  "firecrawl", MapParams, map_site, timeout_s=timeout_s, retries=1, cache_ttl_s=CACHE_TTL_S),
         AgentTool("extract_structured", 'Extract structured data from a page as JSON following an instruction, e.g. "list each hotel with '
                   'name, nightly price and rating".', "firecrawl", ExtractParams, extract_structured, timeout_s=timeout_s, retries=1,
                   cache_ttl_s=CACHE_TTL_S),

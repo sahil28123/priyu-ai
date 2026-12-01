@@ -441,7 +441,7 @@ class AgentRuntime:
     async def _run_tool(self, name: str, args: dict, policy: dict, state: dict, approved: bool = False) -> dict:
         return await self.registry.execute(
             name, args, conversation_id=self.conversation_id, allow_autonomous=policy["allow_autonomous_tools"],
-            failed_actions=state["failed_actions"], approved=approved,
+            failed_actions=state["failed_actions"], approved=approved, facts=state.get("previously_provided_info") or {},
             progress=lambda note: self.bus.emit("tool.progress", {"tool": name, "note": note}, label=note),
         )
 

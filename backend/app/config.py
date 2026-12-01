@@ -34,6 +34,10 @@ class Config:
     firecrawl_key: str | None = os.getenv("FIRECRAWL_API_KEY") or None
     firecrawl_url: str | None = os.getenv("FIRECRAWL_API_URL") or None
     hyperbrowser_key: str | None = os.getenv("HYPERBROWSER_API_KEY") or None
+    # Model that drives Hyperbrowser's browser agent (must be one Hyperbrowser supports); Gemini by default.
+    hyperbrowser_agent_llm: str = os.getenv("HYPERBROWSER_AGENT_LLM", "gemini-3.8-flash")
+    # CAPTCHA solving needs a paid Hyperbrowser plan (the free plan rejects sessions that ask for it).
+    hyperbrowser_solve_captchas: bool = os.getenv("HYPERBROWSER_SOLVE_CAPTCHAS", "false").lower() == "true"
     supabase_url: str | None = os.getenv("SUPABASE_URL") or None
     supabase_key: str | None = os.getenv("SUPABASE_SERVICE_ROLE_KEY") or None
     storage: str = os.getenv("STORAGE", "supabase")
