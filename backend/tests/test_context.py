@@ -51,3 +51,13 @@ def test_no_research_after_vague_complaint():
 def test_handover_tool_guidance():
     system = ctx(tools=["handover_to_human"])["system"]
     assert "call handover_to_human" in system
+
+
+def test_named_site_jobs_go_to_the_browser():
+    system = ctx(tools=["web_search", "browser_task", "browser_open"])["system"]
+    assert "It is a browser job when the user names a site" in system
+    assert "Live availability or prices for specific dates" in system and "don't web_search for the site first" in system
+
+
+def test_no_routing_rules_without_tools():
+    assert "Decide first" not in ctx()["system"]

@@ -159,7 +159,8 @@ def create_firecrawl_tools(api_key: str, api_url: str | None = None, timeout_s: 
 
     return [
         AgentTool("web_search", "Search the live web for current information. Returns titles, URLs and snippets; with read_pages=true "
-                  "also returns the main content of each result page. Use for research, comparisons, news, prices, recommendations.",
+                  "also returns the main content of each result page. Use for general questions, news, facts and comparisons across the web. Not for "
+                  "jobs on a specific site (searching or filtering on amazon.in, booking sites): use browser_task for those.",
                   "firecrawl", SearchParams, web_search, timeout_s=timeout_s, retries=2, cache_ttl_s=CACHE_TTL_S),
         AgentTool("scrape_url", "Fetch a single web page and return its main content as markdown. Use when you already know the URL.",
                   "firecrawl", UrlParams, scrape_url, timeout_s=timeout_s, retries=2, cache_ttl_s=CACHE_TTL_S),

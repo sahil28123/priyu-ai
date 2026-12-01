@@ -25,8 +25,11 @@ def tool_guide(tool_names: list[str]) -> str:
     lines: list[str] = []
     if "web_search" in tool_names or "browser_task" in tool_names:
         lines.append(
-            "- Decide first: is this a question (answer it: research) or a job to do on a website (act: browser)? For a request with "
-            "several parts, plan the parts, research what you need, then act."
+            "- Decide first: is this a general question (research with Firecrawl) or a job on a website (browser)? It is a browser job "
+            "when the user names a site to do it on (\"on amazon.in find…\", \"check on MakeMyTrip…\"), or when the answer needs a site's own "
+            "search, filters, sorting, dates or forms (best-rated under a price, cheapest flight on a date). Live availability or prices for "
+            "specific dates (hotel rooms, flights, tickets, stock) are always browser jobs: search results can't show them. For a request "
+            "with several parts, plan the parts, research what you need, then act."
         )
     if "web_search" in tool_names:
         lines.append(
@@ -38,7 +41,8 @@ def tool_guide(tool_names: list[str]) -> str:
         lines.append(
             "- Jobs on websites (Hyperbrowser): for anything that needs searching with filters, dates or forms, comparing options across "
             "pages, or going through a site's flow, call browser_task with the user's request in plain words plus every detail they gave "
-            "(dates with year, places, budget, people, preferences) and what to report back. A planner turns it into precise browser steps. "
+            "(dates with year, places, budget, people, preferences) and what to report back. A planner turns it into precise browser steps "
+            "and picks the right site itself, so don't web_search for the site first. "
             "Tell the user in one line that you've started it, since it takes 1-4 minutes."
         )
         lines.append(
@@ -64,7 +68,8 @@ def tool_guide(tool_names: list[str]) -> str:
             "- If the user rejects your previous answer without saying what was wrong, do not re-run the same kind of search with reworded "
             "queries: that cannot fix an unknown problem. If questions are allowed, ask one short, specific question instead of calling tools. "
             "If questions are not allowed, try a clearly different approach based on what they already told you, and say in one line what you changed.",
-            "- Prefer reading (Firecrawl) over browsing (Hyperbrowser) when reading is enough: it is faster and cheaper.",
+            "- For general questions (facts, news, policies, explanations), read with Firecrawl: it is faster and cheaper than a browser. "
+            "Don't use web_search as a substitute for a browser job on a named site.",
             "- Do not call the same tool with the same arguments twice in a turn. If a tool fails, do not retry it blindly: change the approach or explain briefly.",
             "- Check the result before answering: if it is incomplete or doesn't match what was asked (wrong dates, over budget), do one "
             "targeted follow-up or say exactly what is missing. Never present guesses as found data.",
