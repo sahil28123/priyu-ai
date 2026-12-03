@@ -1,18 +1,47 @@
+<div align="center">
+
 # priyu-ai
 
-**An AI agent that researches the web, does tasks on real websites, and notices when you're getting frustrated, then changes how it talks to you.**
+### The AI agent that can tell when you're losing your patience.
 
-Chat with it like a WhatsApp thread in English, Hindi or Hinglish. Ask a question and it researches the live web. Ask for a job ("find me 3 hotels in Goa under ₹4000") and it plans the job, then drives a real browser to do it. Get annoyed and it notices: it stops asking questions, gets shorter and more focused, and offers a human when you need one.
+It researches the web, does jobs on real websites,<br/>
+and changes how it talks the moment you get frustrated, in English, Hindi or Hinglish.
+
+[![License: MIT](https://img.shields.io/badge/license-MIT-green.svg)](LICENSE)
+[![Python 3.11+](https://img.shields.io/badge/python-3.11+-3776AB?logo=python&logoColor=white)](backend/)
+[![Next.js](https://img.shields.io/badge/Next.js-16-000000?logo=nextdotjs&logoColor=white)](frontend/)
+[![Gemini](https://img.shields.io/badge/LLM-Gemini-4285F4?logo=googlegemini&logoColor=white)](https://ai.google.dev)
+[![Emotion model on Hugging Face](https://img.shields.io/badge/🤗%20model-priyu--emotion--e5--small-FFD21E)](https://huggingface.co/sahil281203/priyu-emotion-e5-small)
+
+<a href="#quick-start"><b>Quick start</b></a> ·
+<a href="#examples">Examples</a> ·
+<a href="#how-it-works">How it works</a> ·
+<a href="#the-emotion-model">Emotion model</a> ·
+<a href="#the-developer-panel">Developer panel</a>
+
+<br/>
 
 ![A Hinglish complaint detected as 99% frustration: the mode moves to Concerned and the agent changes its approach](docs/screenshot.png)
 
-<p align="center">
-  <a href="#quick-start">Quick start</a> ·
-  <a href="#examples">Examples</a> ·
-  <a href="#how-it-works">How it works</a> ·
-  <a href="#the-emotion-model">Emotion model</a> ·
-  <a href="https://huggingface.co/sahil281203/priyu-emotion-e5-small">Model on Hugging Face</a>
-</p>
+<sub><i>"yaar ye bahut generic hai… last time bhi same bola tha": 99% frustration, mode → Concerned, and the agent drops the tourist list and tries something different.</i></sub>
+
+</div>
+
+---
+
+## Why
+
+Most chatbots answer your fifth angry message exactly like your first: same cheerful tone, same follow-up question, same wall of text. People don't work like that, so this agent doesn't either.
+
+```
+ 🟢 normal ──30──▶ 🟡 concerned ──50──▶ 🟠 frustrated ──70──▶ 🔴 angry ──90──▶ 🧑 human takeover
+  friendly,          acknowledges it,     short, focused,       calm, solves it,    hands over to a
+  may ask            changes approach     no more questions     offers a human      person, with a summary
+```
+
+- **Small local models, not keyword lists.** Two ONNX models score every message on your own machine in about 10 ms.
+- **Steady, not jumpy.** The score rises fast and falls slowly, so one calm "ok" doesn't reset it.
+- **Safe.** It never buys, books, pays or deletes anything without asking you first.
 
 ---
 
