@@ -80,6 +80,14 @@ Most chatbots answer your fifth angry message exactly like your first: same chee
 
 If you then say "book the first one", it stops and asks for approval in the chat. It never pays on its own.
 
+**It asks when something's missing, then carries on.** The browser agent can't guess your dates, so it pauses, asks, and picks up in the same browser once you answer:
+
+<p align="center">
+  <img src="docs/browser-task.png" width="760" alt="The browser agent opens Zostel Delhi, asks for check-in and check-out dates, then returns every room type with its nightly price" />
+</p>
+
+<p align="center"><sub><i>Asked for the dates after 20 s. After "24th dec to 29th" it continued on the same page and came back with every room and its nightly price in 92 s.</i></sub></p>
+
 ### 2. Research with sources
 
 > **You:** what's IndiGo's cabin baggage limit?
